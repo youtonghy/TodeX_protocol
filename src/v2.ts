@@ -1378,6 +1378,19 @@ export type ConversationCancelResult = {
   activeTurnId?: string | null;
 };
 
+/** One page of `GET /v2/conversations/{id}/turns`: every user prompt's
+ * sequence, plus the newest prompt events of the requested range (summary
+ * detail, ascending) for labels. Decrypts like a replay page. */
+export type ConversationTurnsPage = {
+  conversationId: string;
+  sequences: number[];
+  events: ConversationEvent[];
+  frames?: Record<string, unknown>;
+  hasMore: boolean;
+  /** Next page: prompts at or below this sequence (when `hasMore`). */
+  beforeSequence: number;
+};
+
 export type ConversationReplay = {
   conversationId: string;
   fromSequence: number;
@@ -2091,6 +2104,17 @@ export class V2ApiClient {
     if (detail !== 'full') query.set('detail', detail);
     if (this.historyEncryption) query.set('historyEncryption', String(HISTORY_ENCRYPTION_CAPABILITY));
     return this.request(`/v2/conversations/${encodeURIComponent(id)}/events?${query}`);
+  }
+
+  /** Turn outline: the conversation's user prompt sequences and the newest
+   * `limit` prompt events with `afterSequence < sequence <= beforeSequence`. */
+  async conversationTurns(id: string, options: { afterSequence?: number; beforeSequence?: number; limit?: number } = {}): Promise<ConversationTurnsPage> {
+    const query = new URLSearchParams();
+    if (options.afterSequence) query.set('afterSequence', String(options.afterSequence));
+    if (options.beforeSequence !== undefined) query.set('beforeSequence', String(options.beforeSequence));
+    if (options.limit) query.set('limit', String(options.limit));
+    if (this.historyEncryption) query.set('historyEncryption', String(HISTORY_ENCRYPTION_CAPABILITY));
+    return this.request(`/v2/conversations/${encodeURIComponent(id)}/turns?${query}`);
   }
 
   async prompt(

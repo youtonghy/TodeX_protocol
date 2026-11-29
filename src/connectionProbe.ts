@@ -27,6 +27,9 @@ export type ServerVersionInfo = {
   /** `1` when conversations carry a shared read position (`readSequence`,
    * `conversation.read`; readPositions.ts). */
   readSync?: number;
+  /** `1` when the backend snapshots the workspace after each turn and can
+   * roll it back (`conversation.rollback`). */
+  checkpoints?: number;
 };
 
 export type BackendProbeResult = {
@@ -206,6 +209,7 @@ export async function probeBackendConnection(options: {
       ...(typeof versionJson.mesh === 'number' ? { mesh: versionJson.mesh } : {}),
       ...(versionJson.meshHub === true ? { meshHub: true } : {}),
       ...(typeof versionJson.readSync === 'number' ? { readSync: versionJson.readSync } : {}),
+      ...(typeof versionJson.checkpoints === 'number' ? { checkpoints: versionJson.checkpoints } : {}),
     };
     if (version.name && version.name !== 'todex-agentd') {
       const error = ConnectionError.protocolMismatch(`unexpected server name ${version.name}`);

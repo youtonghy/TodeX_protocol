@@ -788,3 +788,21 @@ test('Codex warnings and auto-review outcomes show one notice per event', () => 
   ], 'ws').timeline;
   assert.equal(timeline.length, 4);
 });
+
+test('a rollback is one quiet notice outside the checkpoint turn; a new checkpoint shows nothing', () => {
+  const restored = parity.classifyV2ConversationEvent(event({
+    type: 'checkpoint.restored',
+    payload: { checkpointId: 'turn_1', turnId: 'turn_1', mode: 'fork', changedFiles: 3, undoCheckpointId: 'undo_1', sourceConversationId: 'c0' },
+  }), 'workspace-1');
+  assert.equal(restored.kind, 'system');
+  assert.equal(restored.turnId, '');
+  assert.deepEqual(restored.checkpointRestore, { mode: 'fork', changedFiles: 3, inFork: true });
+  assert.equal(parity.isVisibleConversationEntry(restored), true);
+  const inPlace = parity.classifyV2ConversationEvent(event({
+    type: 'checkpoint.restored', payload: { checkpointId: 'undo_1', mode: 'filesOnly', changedFiles: 1 },
+  }), 'workspace-1');
+  assert.deepEqual(inPlace.checkpointRestore, { mode: 'filesOnly', changedFiles: 1, inFork: false });
+  assert.equal(parity.classifyV2ConversationEvent(event({
+    type: 'checkpoint.created', payload: { turnId: 'turn_1', checkpointId: 'turn_1', skippedCount: 0 },
+  }), 'workspace-1'), null);
+});

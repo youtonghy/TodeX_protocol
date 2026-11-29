@@ -21,3 +21,11 @@ test('conversation schedules parse and frame', () => {
   assert.deepEqual(conversationScheduleFrame('c1', null), { type: 'conversation.schedule', payload: { conversationId: 'c1', at: null } });
   assert.throws(() => conversationScheduleFrame('c1', 'later'));
 });
+
+test('rollback frames name the checkpoint and the mode', () => {
+  const { conversationRollbackFrame } = require(path.join(lib, 'conversationCommands.js'));
+  assert.deepEqual(conversationRollbackFrame('c1', 'turn_1', 'fork'), {
+    type: 'conversation.rollback', payload: { conversationId: 'c1', checkpointId: 'turn_1', mode: 'fork' },
+  });
+  assert.throws(() => conversationRollbackFrame('c1', ' ', 'filesOnly'));
+});

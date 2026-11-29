@@ -103,6 +103,19 @@ export function controlFrame(action: ConversationControlAction, conversationId: 
   return { type: `conversation.${action}`, payload: { ...payload, conversationId } };
 }
 
+/** `conversation.rollback`: rolls the conversation's workspace files back to
+ * a checkpoint, in place or through a fork (TodeX_backend docs/API.md
+ * "工作区检查点"). Destructive: never resend it after a lost answer. */
+export function conversationRollbackFrame(
+  conversationId: string,
+  checkpointId: string,
+  mode: 'filesOnly' | 'fork',
+): Omit<CommandFrame, 'id'> {
+  if (!conversationId.trim()) throw new Error('回滚需要会话 ID。');
+  if (!checkpointId.trim()) throw new Error('回滚需要检查点 ID。');
+  return { type: 'conversation.rollback', payload: { conversationId, checkpointId, mode } };
+}
+
 /** `conversation.schedule`: holds the conversation's follow-up queue until
  * `at` (an ISO 8601 instant), or cancels the schedule with `null`. Needs the
  * provider's `scheduledConversations` capability. */

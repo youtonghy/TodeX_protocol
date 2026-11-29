@@ -774,6 +774,12 @@ const AUTO_REVIEW_STATUSES = new Set<string>(['approved', 'denied', 'timedOut', 
 
 const PROVIDER_TURN_TRIGGERS: ReadonlySet<string> = new Set(['background_task', 'wakeup', 'cron', 'goal']);
 
+export type CheckpointRestoreNotice = {
+  mode: 'filesOnly' | 'fork';
+  changedFiles: number;
+  inFork: boolean;
+};
+
 export type TimelineEntry = {
   id: string;
   kind: 'incoming' | 'outgoing' | 'system';
@@ -841,6 +847,10 @@ export type TimelineEntry = {
   /** Extra text under the notice: a warning's details or config file, an
    * auto-review's rationale. */
   providerNoticeDetail?: string;
+  /** `checkpoint.restored`: the workspace files were rolled back to a
+   * checkpoint here; one quiet line. `inFork`: this is the fork the
+   * rollback created. */
+  checkpointRestore?: CheckpointRestoreNotice;
   /** A plan review (`permission.requested` with a plan, e.g. Claude's
    * `ExitPlanMode`): the plan text. The row stands on its own instead of
    * folding into the work steps, so the plan stays readable after it is
@@ -1310,6 +1320,23 @@ export function classifyV2ConversationEvent(
         : {}),
       ...(reviewStatus ? { providerNoticeReviewStatus: reviewStatus as AutoReviewStatus } : {}),
       ...(detail ? { providerNoticeDetail: previewText(detail) } : {}),
+    };
+  }
+
+  if (type === 'checkpoint.restored') {
+    return {
+      ...base,
+      // The checkpoint's turn ended long ago; the notice is not part of it.
+      turnId: '',
+      id: `v2-checkpoint-restored-${conversationId}-${eventId}`,
+      kind: 'system',
+      title: type,
+      subtitle: '',
+      checkpointRestore: {
+        mode: readString(payload, ['mode']) === 'fork' ? 'fork' : 'filesOnly',
+        changedFiles: Math.max(0, Math.floor(readNumber(payload, ['changedFiles'], 0))),
+        inFork: Boolean(readString(payload, ['sourceConversationId'])),
+      },
     };
   }
 

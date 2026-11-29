@@ -1448,6 +1448,61 @@ export type ConversationTurnsPage = {
   beforeSequence: number;
 };
 
+/** A workspace checkpoint (`GET /v2/conversations/{id}/checkpoints`,
+ * TodeX_backend docs/API.md "工作区检查点"). A turn checkpoint's id is its
+ * `turnId`. */
+export type ConversationCheckpoint = {
+  checkpointId: string;
+  kind: 'base' | 'turn' | 'undo';
+  turnId?: string;
+  createdAt: string;
+  /** The turn's terminal event (`turn.completed`, …). */
+  terminal?: string;
+  /** Files the snapshot left out (too large, nested repositories). */
+  skippedCount: number;
+};
+
+export type CheckpointFileChange = {
+  path: string;
+  /** `restore`: missing now; `delete`: absent at the checkpoint. */
+  change: 'restore' | 'modify' | 'delete';
+};
+
+export type CheckpointSkippedFile = {
+  path: string;
+  reason: 'tooLarge' | 'nestedRepository' | string;
+};
+
+/** What rolling back to a checkpoint would change now. */
+export type CheckpointPreview = {
+  checkpointId: string;
+  /** At most 500; `totalChanges` counts all of them. */
+  changes: CheckpointFileChange[];
+  totalChanges: number;
+  /** Files outside snapshots that a rollback leaves alone (at most 200). */
+  skipped: CheckpointSkippedFile[];
+  skippedCount: number;
+  /** Why a rollback would be refused right now. */
+  blocked?: 'running' | 'workspaceBusy';
+};
+
+/** `filesOnly` keeps the conversation; `fork` forks it through the
+ * checkpoint's turn (needs the provider's `forkAt`). */
+export type RollbackMode = 'filesOnly' | 'fork';
+
+/** Result of `conversation.rollback`. */
+export type RollbackResult = {
+  /** The conversation to continue in: the fork, or the rolled-back one. */
+  conversationId: string;
+  forkedFrom?: string;
+  mode: RollbackMode;
+  checkpointId: string;
+  /** Rolling the source conversation back to this restores the files as
+   * they were before. */
+  undoCheckpointId: string;
+  changedFiles: number;
+};
+
 export type ConversationReplay = {
   conversationId: string;
   fromSequence: number;
@@ -2190,6 +2245,22 @@ export class V2ApiClient {
     if (options.limit) query.set('limit', String(options.limit));
     if (this.historyEncryption) query.set('historyEncryption', String(HISTORY_ENCRYPTION_CAPABILITY));
     return this.request(`/v2/conversations/${encodeURIComponent(id)}/turns?${query}`);
+  }
+
+  /** The conversation's workspace checkpoints, oldest first; empty when the
+   * backend takes none (`/v2/version` without `checkpoints`). */
+  async conversationCheckpoints(id: string): Promise<ConversationCheckpoint[]> {
+    const page = await this.request<{ checkpoints?: ConversationCheckpoint[] }>(
+      `/v2/conversations/${encodeURIComponent(id)}/checkpoints`,
+    );
+    return Array.isArray(page.checkpoints) ? page.checkpoints : [];
+  }
+
+  /** What `conversation.rollback` to `checkpointId` would change now. */
+  async checkpointPreview(id: string, checkpointId: string): Promise<CheckpointPreview> {
+    return this.request(
+      `/v2/conversations/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(checkpointId)}/preview`,
+    );
   }
 
   async prompt(

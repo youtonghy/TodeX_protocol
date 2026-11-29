@@ -289,6 +289,23 @@ test('agent presets upsert by case-insensitive name and skip daemons without pre
   assert.deepEqual(snapshot.errors, []);
 });
 
+test('a preset avatar reaches only a backend that stores avatars', async () => {
+  const avatar = { hue: 215, eyes: 'happy' };
+  const designer = { id: 's1', name: 'Designer', description: '', systemPrompt: 'You design.', agent: null, model: null, reasoningEffort: null, avatar, revision: 1, updatedAt: 0 };
+  const stale = { ...designer, id: 't1', systemPrompt: 'old' };
+  const source = fakeBackend({ agentPresets: [designer] });
+
+  const current = fakeBackend({ agentPresets: [{ ...stale, avatar: null }] });
+  assert.ok((await syncAll(source, current, ['settings'])).results.every(result => result.ok));
+  assert.deepEqual(current.state.agentPresets[0].avatar, avatar);
+
+  const { avatar: _, ...withoutAvatar } = stale;
+  const older = fakeBackend({ agentPresets: [withoutAvatar] });
+  assert.ok((await syncAll(source, older, ['settings'])).results.every(result => result.ok));
+  assert.equal(older.state.agentPresets[0].systemPrompt, 'You design.');
+  assert.ok(!('avatar' in older.state.agentPresets[0]));
+});
+
 test('the default host key trust neither differs from nor reaches an older backend', async () => {
   const source = fakeBackend({
     sshSettings: { serverAliveEnabled: true, serverAliveInterval: 30, serverAliveCountMax: 3, acceptNewHostKeys: true },

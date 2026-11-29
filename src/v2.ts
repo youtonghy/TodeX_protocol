@@ -992,6 +992,9 @@ export type ConversationManifest = {
    * MCP server (Agent Calling): the calling conversation. Children are left
    * out of `GET /v2/conversations` unless `includeChildren=true`. */
   parentConversationId?: string;
+  /** Set on a child started from an Agent preset: the preset and the model
+   * and effort it locks. */
+  agentPreset?: { id: string; name: string; model?: string; reasoningEffort?: string };
   /** Scheduled conversation: its follow-up queue is held (pause reason
    * `scheduled`) until `at`, then sent. The held prompts live in daemon
    * memory only, so a daemon restart loses them and marks the schedule
@@ -1081,10 +1084,22 @@ export type AgentPreset = {
   model: string | null;
   /** Requires `model`. */
   reasoningEffort: string | null;
+  /** How clients draw the preset; opaque to the daemon (an object of at most
+   * 4 KiB). A daemon that stores avatars always sends the key (`null` when
+   * unset); one that does not omits it and rejects it in requests. */
+  avatar?: AgentPresetAvatar | null;
   /** Bumped on every edit; updates must echo it back. */
   revision: number;
   updatedAt: number;
 };
+
+export type AgentPresetAvatar = Record<string, unknown>;
+
+/** Whether the daemon these presets came from stores avatars; unknown
+ * (`null`) while it has no presets. */
+export function agentPresetsStoreAvatars(presets: AgentPreset[]): boolean | null {
+  return presets.length ? presets.some(preset => 'avatar' in preset) : null;
+}
 
 /** `POST|PUT /v2/agent-presets` body fields (PUT adds `revision`). */
 export type AgentPresetInput = {
@@ -1094,6 +1109,8 @@ export type AgentPresetInput = {
   agent: ProviderKind | null;
   model: string | null;
   reasoningEffort: string | null;
+  /** Omit for a daemon that does not store avatars. */
+  avatar?: AgentPresetAvatar | null;
 };
 
 /** Server-side limits, mirrored by the client form. */
@@ -2064,8 +2081,9 @@ export class V2ApiClient {
     return this.request('/v2/git/run', { method: 'POST', body: JSON.stringify(request) });
   }
 
-  async listConversations(): Promise<{ conversations: ConversationManifest[] }> {
-    return this.request('/v2/conversations');
+  /** `includeChildren` adds Agent Calling children (`parentConversationId`). */
+  async listConversations(options: { includeChildren?: boolean } = {}): Promise<{ conversations: ConversationManifest[] }> {
+    return this.request(options.includeChildren ? '/v2/conversations?includeChildren=true' : '/v2/conversations');
   }
 
   async updateConversation(id: string, input: { title?: string; archived?: boolean }): Promise<ConversationManifest> {

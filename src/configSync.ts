@@ -4,6 +4,7 @@ import { ConnectionError } from './connectionError';
 import { fitAgentOutputFilter, type AgentOutputFilter, type ManagedHost, type SshKey } from './ssh';
 import {
   AGENT_PROVIDER_TRANSFER_FORMAT,
+  agentPresetsStoreAvatars,
   MANAGED_PROVIDER_AGENTS,
   type AgentPreset,
   type AgentPresetInput,
@@ -392,6 +393,7 @@ function agentPresetPayload(preset: AgentPreset): AgentPresetPayload {
     agent: preset.agent,
     model: preset.model,
     reasoningEffort: preset.reasoningEffort,
+    ...(preset.avatar ? { avatar: preset.avatar } : {}),
   };
 }
 
@@ -686,9 +688,13 @@ async function applyPreset(api: ConfigSyncApi, state: TargetState, payload: Pres
 
 async function applyAgentPreset(api: ConfigSyncApi, state: TargetState, payload: AgentPresetPayload): Promise<void> {
   const key = agentPresetKey(payload.name);
-  const existing = (await state.listAgentPresets()).find(preset => agentPresetKey(preset.name) === key);
-  if (existing) await api.updateAgentPreset(existing.id, existing.revision, payload);
-  else await api.createAgentPreset(payload);
+  const presets = await state.listAgentPresets();
+  const existing = presets.find(preset => agentPresetKey(preset.name) === key);
+  // A target that does not store avatars would reject the whole preset.
+  const { avatar, ...rest } = payload;
+  const input = avatar && agentPresetsStoreAvatars(presets) !== false ? payload : rest;
+  if (existing) await api.updateAgentPreset(existing.id, existing.revision, input);
+  else await api.createAgentPreset(input);
 }
 
 async function applyInstructions(api: ConfigSyncApi, state: TargetState, payload: InstructionsPayload): Promise<void> {

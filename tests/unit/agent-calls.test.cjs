@@ -146,6 +146,20 @@ test('history paged in below the window heals placeholder sessions like a full r
   assert.equal(lazy.agentCalls.find(item => item.childConversationId === 'c0').agent, 'claude-code');
 });
 
+test('a preset run carries its preset name on the session, also when paged in later', () => {
+  const events = [started(1, 'c1', 't1', { presetId: 'ap1', presetName: '设计师' }), completed(2, 'c1', 't1'),
+    started(3, 'c1', 't2'), completed(4, 'c1', 't2')];
+  const full = apply(empty(), ...events);
+  assert.equal(full.agentCalls[0].presetId, 'ap1');
+  assert.equal(full.agentCalls[0].presetName, '设计师');
+  let lazy = apply(empty(2), ...events.slice(2));
+  assert.equal(lazy.agentCalls[0].presetName, undefined);
+  lazy = runtime.prependConversationRuntimeEvents(lazy, events.slice(0, 2));
+  assert.equal(lazy.agentCalls[0].presetName, '设计师');
+  assert.equal(lazy.agentCalls[0].presetId, 'ap1');
+  assert.equal(apply(empty(), started(1, 'c2', 't1')).agentCalls[0].presetName, undefined);
+});
+
 test('paging in an earlier running call keeps active sessions first', () => {
   const events = [started(1, 'old', 't-old'), started(2, 'new', 't-new'), completed(3, 'new', 't-new')];
   let lazy = apply(empty(2), events[2]);
@@ -162,4 +176,7 @@ test('agent calling tool names are recognised in every provider spelling', () =>
   assert.equal(calling.agentCallingToolSummary(JSON.stringify({ agent: 'codex', text: '\nReview the diff\nthen fix' })), 'codex · Review the diff');
   assert.equal(calling.agentCallingToolSummary(JSON.stringify({ conversationId: 'c1', waitSecs: 30 })), 'c1');
   assert.equal(calling.agentCallingToolSummary('not json'), '');
+  assert.equal(calling.agentCallingToolPreset(JSON.stringify({ preset: ' 设计师 ', text: 'Draw it' })), '设计师');
+  assert.equal(calling.agentCallingToolPreset(JSON.stringify({ agent: 'codex', text: 'x' })), '');
+  assert.equal(calling.agentCallingToolPreset('not json'), '');
 });

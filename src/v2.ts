@@ -1064,6 +1064,46 @@ export type AgentCallingUpdate = {
   mcp?: { enabled?: boolean; approval?: AgentCallingApproval; childPermission?: AgentCallingChildPermission };
 };
 
+/**
+ * `GET /v2/agent-presets`: a sub-agent any agent session can launch through
+ * `agent_run` (`preset`). The child runs with `systemPrompt`; a set
+ * `agent` / `model` / `reasoningEffort` is locked against the calling agent,
+ * a null one is left to it. A 404 means the daemon predates presets.
+ */
+export type AgentPreset = {
+  id: string;
+  name: string;
+  /** Shown to calling agents to decide when to use the preset. */
+  description: string;
+  systemPrompt: string;
+  agent: ProviderKind | null;
+  /** Requires `agent`. */
+  model: string | null;
+  /** Requires `model`. */
+  reasoningEffort: string | null;
+  /** Bumped on every edit; updates must echo it back. */
+  revision: number;
+  updatedAt: number;
+};
+
+/** `POST|PUT /v2/agent-presets` body fields (PUT adds `revision`). */
+export type AgentPresetInput = {
+  name: string;
+  description: string;
+  systemPrompt: string;
+  agent: ProviderKind | null;
+  model: string | null;
+  reasoningEffort: string | null;
+};
+
+/** Server-side limits, mirrored by the client form. */
+export const AGENT_PRESET_LIMITS = {
+  nameMaxChars: 80,
+  descriptionMaxChars: 500,
+  systemPromptMaxBytes: 64 * 1024,
+  maxPresets: 50,
+} as const;
+
 /** `PUT /v2/agent-calling/api-listener`; takes effect after a backend restart. */
 export type ApiListenerUpdate = { enabled?: boolean; port?: number };
 
@@ -1786,6 +1826,23 @@ export class V2ApiClient {
   /** CLIs that followed the preset keep their text as their own. */
   async deleteInstructionPreset(id: string): Promise<void> {
     await this.request(`/v2/instruction-presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async listAgentPresets(): Promise<{ presets: AgentPreset[] }> {
+    return this.request('/v2/agent-presets');
+  }
+
+  async createAgentPreset(input: AgentPresetInput): Promise<AgentPreset> {
+    return this.request('/v2/agent-presets', { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  /** A stale `revision` is `409 CONFLICT`. */
+  async updateAgentPreset(id: string, revision: number, input: AgentPresetInput): Promise<AgentPreset> {
+    return this.request(`/v2/agent-presets/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ revision, ...input }) });
+  }
+
+  async deleteAgentPreset(id: string): Promise<void> {
+    await this.request(`/v2/agent-presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 
   async getCliUpgrade(operationId: string): Promise<CliUpgradeOperation> {

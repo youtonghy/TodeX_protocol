@@ -63,6 +63,9 @@ export type AgentCallSession = {
   /** Provider id (`codex`, `claude-code`, ...); '' until the start event is loaded. */
   agent: string;
   title?: string;
+  /** The Agent preset `agent_run` launched the child with (its system prompt and locked fields). */
+  presetId?: string;
+  presetName?: string;
   /** The latest turn's status. */
   status: AgentCallStatus;
   /** Start order. */
@@ -84,6 +87,9 @@ export type AgentCallStartedEvent = {
   reasoningEffort?: string;
   text: string;
   title?: string;
+  /** Set when the child runs an Agent preset (`GET /v2/agent-presets`). */
+  presetId?: string;
+  presetName?: string;
   status: 'running';
   startedAt: string;
 };
@@ -135,16 +141,26 @@ export function agentCallingToolFromName(name: string): AgentCallingTool | null 
   return match && isAgentCallingTool(match[1]) ? match[1] : null;
 }
 
+function toolArgs(argsText: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(argsText) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return null;
+  }
+}
+
+/** The Agent preset an `agent_run` call's arguments (JSON text) name, or ''. */
+export function agentCallingToolPreset(argsText: string): string {
+  const preset = toolArgs(argsText)?.preset;
+  return typeof preset === 'string' ? preset.trim() : '';
+}
+
 /** One-line summary of an Agent Calling tool call's arguments (JSON text):
  * `codex · <first line of the task>` for runs, the conversation id otherwise. */
 export function agentCallingToolSummary(argsText: string): string {
-  let args: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(argsText) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
-  } catch {
-    return '';
-  }
+  const args = toolArgs(argsText);
+  if (!args) return '';
   const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '');
   const task = text('text').split('\n').map(line => line.trim()).find(Boolean) ?? '';
   const shortTask = task.length > 120 ? `${task.slice(0, 120)}…` : task;

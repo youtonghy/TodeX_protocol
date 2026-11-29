@@ -1305,6 +1305,8 @@ function projectAgentCall(state: ConversationRuntime, phase: string, payload: Re
     childConversationId,
     agent: previous?.agent || string(payload.agent),
     ...(previous?.title || string(payload.title) ? { title: previous?.title || string(payload.title) } : {}),
+    ...(previous?.presetId || string(payload.presetId) ? { presetId: previous?.presetId || string(payload.presetId) } : {}),
+    ...(previous?.presetName || string(payload.presetName) ? { presetName: previous?.presetName || string(payload.presetName) } : {}),
     status: latestAgentCallStatus(turns, previous?.status ?? 'running'),
     turns,
     updatedSequence: Math.max(previous?.updatedSequence ?? 0, event.sequence),
@@ -1351,6 +1353,8 @@ function mergeEarlierAgentCalls(current: AgentCallSession[], earlier: AgentCallS
     ];
     return { ...session, agent: session.agent || older.agent,
       ...(session.title || older.title ? { title: session.title || older.title } : {}),
+      ...(session.presetId || older.presetId ? { presetId: session.presetId || older.presetId } : {}),
+      ...(session.presetName || older.presetName ? { presetName: session.presetName || older.presetName } : {}),
       turns, status: latestAgentCallStatus(turns, session.status) };
   });
   const known = new Set(current.map(item => item.childConversationId));

@@ -18,6 +18,7 @@ function fakeBackend(seed = {}) {
     agentLocal: { enabled: false },
     cleanup: { enabled: false, maxAgeDays: null, maxTotalBytes: null },
     presets: [],
+    agentPresets: [],
     instructions: {},
     cliSettings: {},
     mcp: {},
@@ -63,6 +64,23 @@ function fakeBackend(seed = {}) {
       const preset = state.presets.find(p => p.id === id);
       Object.assign(preset, { name, text, revision: revision + 1 });
       return { preset, sync: [] };
+    },
+    async listAgentPresets() {
+      if (!state.agentPresets) throw notFound();
+      return { presets: structuredClone(state.agentPresets) };
+    },
+    async createAgentPreset(input) {
+      log('createAgentPreset', input.name);
+      const preset = { id: `ap${nextId++}`, ...structuredClone(input), revision: 1, updatedAt: 0 };
+      state.agentPresets.push(preset);
+      return preset;
+    },
+    async updateAgentPreset(id, revision, input) {
+      log('updateAgentPreset', id, input.name);
+      const preset = state.agentPresets.find(p => p.id === id);
+      if (preset.revision !== revision) throw ConnectionError.apiRequestFailed(409, 'CONFLICT', 'stale');
+      Object.assign(preset, structuredClone(input), { revision: revision + 1 });
+      return preset;
     },
     async getCliInstructions(provider) {
       const doc = state.instructions[provider];
@@ -246,6 +264,29 @@ test('settings sync writes changed values, keeps excluded keys, and is a no-op t
   target.state.calls.length = 0;
   const second = await planBetween(source, target, ['settings'], first.baseline);
   assert.deepEqual(second.entries.filter(entry => entry.status !== 'same').map(entry => entry.key), []);
+});
+
+test('agent presets upsert by case-insensitive name and skip daemons without presets', async () => {
+  const designer = { id: 's1', name: 'Designer', description: 'UI work', systemPrompt: 'You design.', agent: 'claude-code', model: 'opus', reasoningEffort: null, revision: 2, updatedAt: 0 };
+  const reviewer = { id: 's2', name: 'Reviewer', description: '', systemPrompt: 'You review.', agent: null, model: null, reasoningEffort: null, revision: 1, updatedAt: 0 };
+  const source = fakeBackend({ agentPresets: [designer, reviewer] });
+  const target = fakeBackend({ agentPresets: [{ ...designer, id: 't1', name: 'designer', systemPrompt: 'old', revision: 5 }] });
+
+  const first = await syncAll(source, target, ['settings']);
+  assert.ok(first.results.every(result => result.ok), JSON.stringify(first.results));
+  const presetCalls = target.state.calls.filter(call => /AgentPreset$/.test(call[0]));
+  assert.deepEqual(presetCalls, [['updateAgentPreset', 't1', 'Designer'], ['createAgentPreset', 'Reviewer']]);
+  assert.equal(target.state.agentPresets.length, 2);
+  assert.equal(target.state.agentPresets[0].systemPrompt, 'You design.');
+  assert.equal(target.state.agentPresets[0].model, 'opus');
+
+  const second = await planBetween(source, target, ['settings'], first.baseline);
+  assert.deepEqual(second.entries.filter(entry => entry.status !== 'same').map(entry => entry.key), []);
+
+  const old = fakeBackend({ agentPresets: null });
+  const snapshot = await sync.collectConfigSync(old, ['settings']);
+  assert.ok(!snapshot.items.some(i => i.kind === 'agentPreset'));
+  assert.deepEqual(snapshot.errors, []);
 });
 
 test('the default host key trust neither differs from nor reaches an older backend', async () => {

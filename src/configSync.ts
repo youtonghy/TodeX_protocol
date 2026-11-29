@@ -5,6 +5,8 @@ import { fitAgentOutputFilter, type AgentOutputFilter, type ManagedHost, type Ss
 import {
   AGENT_PROVIDER_TRANSFER_FORMAT,
   MANAGED_PROVIDER_AGENTS,
+  type AgentPreset,
+  type AgentPresetInput,
   type CliSettingsProvider,
   type InstructionPreset,
   type ManagedProviderAgent,
@@ -39,6 +41,7 @@ export type ConfigSyncItemKind =
   | 'agentLocal'
   | 'historyCleanup'
   | 'instructionPreset'
+  | 'agentPreset'
   | 'cliInstructions'
   | 'cliSetting'
   | 'mcpServer'
@@ -105,6 +108,9 @@ export type ConfigSyncApi = Pick<
   | 'listInstructionPresets'
   | 'createInstructionPreset'
   | 'updateInstructionPreset'
+  | 'listAgentPresets'
+  | 'createAgentPreset'
+  | 'updateAgentPreset'
   | 'getCliInstructions'
   | 'writeCliInstructions'
   | 'setCliInstructionsSource'
@@ -251,6 +257,7 @@ function item(
 type ProviderPayload = { agent: ManagedProviderAgent; provider: Record<string, unknown> & { id: string } };
 type ValuePayload = { value: unknown };
 type PresetPayload = { name: string; text: string };
+type AgentPresetPayload = AgentPresetInput;
 type InstructionsPayload = { provider: CliSettingsProvider; text: string; presetName: string | null };
 type CliSettingPayload = { provider: CliSettingsProvider; key: string; value: unknown };
 type McpPayload = { provider: ProviderKind; name: string; config: unknown };
@@ -328,6 +335,18 @@ const collectSettings: Collector = async ({ api }, snapshot) => {
     }
   });
 
+  await attempt(snapshot, 'settings', 'agentPresets', async () => {
+    const seen = new Set<string>();
+    for (const preset of (await api.listAgentPresets()).presets) {
+      // Names are unique case-insensitively on a backend, so they match that way across backends.
+      const name = agentPresetKey(preset.name);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const payload = agentPresetPayload(preset);
+      snapshot.items.push(item('settings', 'agentPreset', `settings:agentPreset:${name}`, '', preset.name, payload, payload));
+    }
+  });
+
   for (const provider of INSTRUCTION_PROVIDERS) {
     await attempt(snapshot, 'settings', `${provider} instructions`, async () => {
       const document = await api.getCliInstructions(provider);
@@ -360,6 +379,21 @@ const collectSettings: Collector = async ({ api }, snapshot) => {
     });
   }
 };
+
+function agentPresetKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function agentPresetPayload(preset: AgentPreset): AgentPresetPayload {
+  return {
+    name: preset.name,
+    description: preset.description,
+    systemPrompt: preset.systemPrompt,
+    agent: preset.agent,
+    model: preset.model,
+    reasoningEffort: preset.reasoningEffort,
+  };
+}
 
 const collectMcp: Collector = async ({ api, workspace }, snapshot) => {
   for (const provider of CONFIG_SYNC_CATALOG_PROVIDERS) {
@@ -582,6 +616,7 @@ export type ConfigSyncResult = { key: string; ok: boolean; error?: string };
 /** Lazily read target state shared by the writes of one apply run. */
 class TargetState {
   private presets?: Promise<InstructionPreset[]>;
+  private agentPresets?: Promise<AgentPreset[]>;
   private mcp = new Map<ProviderKind, ReturnType<ConfigSyncApi['listMcpCatalog']>>();
   private skills = new Map<ProviderKind, ReturnType<ConfigSyncApi['listSkillCatalog']>>();
   private hosts?: ReturnType<ConfigSyncApi['listSshHosts']>;
@@ -592,6 +627,11 @@ class TargetState {
   listPresets(refresh = false) {
     if (refresh || !this.presets) this.presets = this.backend.api.listInstructionPresets().then(response => response.presets);
     return this.presets;
+  }
+
+  listAgentPresets() {
+    this.agentPresets ??= this.backend.api.listAgentPresets().then(response => response.presets);
+    return this.agentPresets;
   }
 
   mcpCatalog(provider: ProviderKind) {
@@ -642,6 +682,13 @@ async function applyPreset(api: ConfigSyncApi, state: TargetState, payload: Pres
   const existing = (await state.listPresets()).find(preset => preset.name === payload.name);
   if (existing) await api.updateInstructionPreset(existing.id, existing.revision, payload.name, payload.text);
   else await api.createInstructionPreset(payload.name, payload.text);
+}
+
+async function applyAgentPreset(api: ConfigSyncApi, state: TargetState, payload: AgentPresetPayload): Promise<void> {
+  const key = agentPresetKey(payload.name);
+  const existing = (await state.listAgentPresets()).find(preset => agentPresetKey(preset.name) === key);
+  if (existing) await api.updateAgentPreset(existing.id, existing.revision, payload);
+  else await api.createAgentPreset(payload);
 }
 
 async function applyInstructions(api: ConfigSyncApi, state: TargetState, payload: InstructionsPayload): Promise<void> {
@@ -732,7 +779,7 @@ async function applySshHost(api: ConfigSyncApi, state: TargetState, payload: Ssh
 /** Write order: presets before the instructions that follow them. */
 const KIND_ORDER: ConfigSyncItemKind[] = [
   'agentProvider', 'sshSettings', 'outputFilter', 'agentLocal', 'historyCleanup',
-  'instructionPreset', 'cliInstructions', 'cliSetting', 'mcpServer', 'skill', 'sshHost',
+  'instructionPreset', 'agentPreset', 'cliInstructions', 'cliSetting', 'mcpServer', 'skill', 'sshHost',
 ];
 
 /**
@@ -793,6 +840,7 @@ export async function applyConfigSync(
           await applyValue(api, entry.kind, (payload as ValuePayload).value);
           break;
         case 'instructionPreset': await applyPreset(api, state, payload as PresetPayload); break;
+        case 'agentPreset': await applyAgentPreset(api, state, payload as AgentPresetPayload); break;
         case 'cliInstructions': await applyInstructions(api, state, payload as InstructionsPayload); break;
         case 'cliSetting': await applyCliSetting(api, payload as CliSettingPayload); break;
         case 'mcpServer': await applyMcp(target, state, payload as McpPayload); break;

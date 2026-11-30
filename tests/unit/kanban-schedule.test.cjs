@@ -52,6 +52,17 @@ test('kanban subtasks and priority survive normalization and sync', () => {
   assert.equal(set.priority, 'high');
 });
 
+test('kanban start date only opens a range ending on a later due date', () => {
+  const ranged = todex.normalizeKanbanTask(task({ startDate: '2026-10-01', dueDate: '2026-10-05' }));
+  assert.equal(ranged.startDate, '2026-10-01');
+  assert.equal(todex.normalizeKanbanTask(task({ startDate: '2026-10-05', dueDate: '2026-10-05' })).startDate, undefined);
+  assert.equal(todex.normalizeKanbanTask(task({ startDate: '2026-10-01' })).startDate, undefined);
+  assert.equal(todex.normalizeKanbanTask(task({ startDate: '10/01/2026', dueDate: '2026-10-05' })).startDate, undefined);
+  const [cleared, set] = todex.prepareKanbanSyncPayload([task({ dueDate: '2026-10-05' }), { ...ranged, id: 'task-2', createdAt: ranged.createdAt + 1 }]);
+  assert.equal(cleared.startDate, '', 'a cleared start is pushed explicitly');
+  assert.equal(set.startDate, '2026-10-01');
+});
+
 test('kanban time zone is parsed from the sync response', () => {
   assert.deepEqual(
     todex.parseKanbanTimeZone({ tasks: [], timeZone: { name: 'Asia/Shanghai', offsetMinutes: 480 } }),

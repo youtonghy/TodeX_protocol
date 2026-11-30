@@ -1009,6 +1009,9 @@ export type KanbanTask = {
   backendConnectionId?: string | null;
   title: string;
   description?: string;
+  /** First day of the task's date range; only set with a later `dueDate`,
+   * which ends the range. */
+  startDate?: string;
   dueDate?: string;
   status: KanbanTaskStatus;
   /** Set on a subtask: the id of its parent task (one level deep). A subtask
@@ -1139,7 +1142,12 @@ export function normalizeKanbanTask(value: unknown): KanbanTask | null {
   const updatedAt = numberField(value, ['updatedAt', 'updated_at']) || createdAt;
   const deletedAt = numberField(value, ['deletedAt', 'deleted_at']);
   const description = stringField(value, ['description']).trim();
-  const dueDate = stringField(value, ['dueDate', 'due_date']).trim();
+  const rawDueDate = stringField(value, ['dueDate', 'due_date']).trim();
+  const dueDate = KANBAN_DUE_DATE_PATTERN.test(rawDueDate) ? rawDueDate : '';
+  // A start only opens a range that ends on a later due date (the backend
+  // drops it otherwise too); ISO dates compare as text.
+  const rawStartDate = stringField(value, ['startDate', 'start_date']).trim();
+  const startDate = dueDate && KANBAN_DUE_DATE_PATTERN.test(rawStartDate) && rawStartDate < dueDate ? rawStartDate : '';
   const rawIds = (value as Record<string, unknown>).conversationIds ?? (value as Record<string, unknown>).conversation_ids;
   const conversationIds = Array.isArray(rawIds)
     ? [...new Set(rawIds.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean))]
@@ -1160,7 +1168,8 @@ export function normalizeKanbanTask(value: unknown): KanbanTask | null {
     backendConnectionId: stringField(value, ['backendConnectionId', 'backend_connection_id']) || null,
     title,
     ...(description ? { description } : {}),
-    ...(dueDate && KANBAN_DUE_DATE_PATTERN.test(dueDate) ? { dueDate } : {}),
+    ...(startDate ? { startDate } : {}),
+    ...(dueDate ? { dueDate } : {}),
     status: normalizeKanbanTaskStatus(stringField(value, ['status'])),
     ...(parentId && parentId !== id ? { parentId } : {}),
     ...((KANBAN_TASK_PRIORITIES as readonly string[]).includes(priority) ? { priority: priority as KanbanTaskPriority } : {}),
@@ -1184,8 +1193,10 @@ export function parseKanbanSyncResponse(value: unknown): KanbanTask[] {
     .filter((task): task is KanbanTask => Boolean(task));
 }
 
-/** A task as pushed: `priority` is explicit so clearing it reaches the backend. */
-export type KanbanSyncTask = Omit<KanbanTask, 'priority'> & { priority: KanbanTaskPriority | 'none' };
+/** A task as pushed: `priority` and `startDate` are explicit (`none`, `""`)
+ * so clearing them reaches the backend, which keeps the stored value when a
+ * field is absent. */
+export type KanbanSyncTask = Omit<KanbanTask, 'priority' | 'startDate'> & { priority: KanbanTaskPriority | 'none'; startDate: string };
 
 export function prepareKanbanSyncPayload(tasks: KanbanTask[]): KanbanSyncTask[] {
   return tasks
@@ -1198,6 +1209,7 @@ export function prepareKanbanSyncPayload(tasks: KanbanTask[]): KanbanSyncTask[] 
       backendConnectionId: undefined,
       conversationIds: task.conversationIds ?? [],
       priority: task.priority ?? ('none' as const),
+      startDate: task.startDate ?? '',
     }))
     .sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
 }

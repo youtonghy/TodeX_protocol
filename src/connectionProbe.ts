@@ -30,6 +30,8 @@ export type ServerVersionInfo = {
   /** `1` when the backend snapshots the workspace after each turn and can
    * roll it back (`conversation.rollback`). */
   checkpoints?: number;
+  /** `1` when `PUT /v2/uploads?replace=true` replaces an upload in place. */
+  uploadReplace?: number;
 };
 
 export type BackendProbeResult = {
@@ -210,6 +212,7 @@ export async function probeBackendConnection(options: {
       ...(versionJson.meshHub === true ? { meshHub: true } : {}),
       ...(typeof versionJson.readSync === 'number' ? { readSync: versionJson.readSync } : {}),
       ...(typeof versionJson.checkpoints === 'number' ? { checkpoints: versionJson.checkpoints } : {}),
+      ...(typeof versionJson.uploadReplace === 'number' ? { uploadReplace: versionJson.uploadReplace } : {}),
     };
     if (version.name && version.name !== 'todex-agentd') {
       const error = ConnectionError.protocolMismatch(`unexpected server name ${version.name}`);

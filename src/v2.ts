@@ -2758,6 +2758,24 @@ export class V2ApiClient {
   }
 
   /**
+   * Replaces the whole content of an existing prompt upload, keeping its
+   * path (`PUT /v2/uploads?replace=true`, backends with `uploadReplace`).
+   * The content must fit in one chunk. Older backends treat it as an
+   * append at offset 0 and answer `409`; callers then upload anew.
+   */
+  async replacePromptUpload(
+    uploadId: string,
+    name: string,
+    bytes: Uint8Array,
+    timeoutMs = 60_000,
+  ): Promise<PromptUploadChunkResult> {
+    const query = new URLSearchParams({ name, offset: '0', uploadId, replace: 'true' });
+    return this.request(`/v2/uploads?${query}`, {
+      method: 'PUT', body: bytes as Uint8Array<ArrayBuffer>,
+    }, timeoutMs);
+  }
+
+  /**
    * Registers a file the client has on the daemon's machine
    * (`POST /v2/uploads/link`), so a prompt can name it in place. Only IPC and
    * direct loopback clients may; any failure (another machine behind a

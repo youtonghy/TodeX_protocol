@@ -56,6 +56,18 @@ test('upload chunks are raw PUTs that carry the upload id after the first', asyn
   assert.match(calls[1].url, /\/v2\/uploads\?name=a\+b\.md&offset=3&uploadId=u1$/);
 });
 
+test('replacing an upload is a raw PUT at offset 0 with replace=true', async () => {
+  const calls = [];
+  const client = new V2ApiClient({ serverUrl: 'http://127.0.0.1:7345', fetchImpl: async (url, init) => {
+    calls.push({ url: String(url), method: init.method });
+    return new Response(JSON.stringify({ uploadId: 'u1', path: '/tmp/todex/file/u1/a.md', name: 'a.md', mimeType: 'text/markdown', sizeBytes: 1 }), { status: 200, headers: { 'content-type': 'application/json' } });
+  } });
+  const result = await client.replacePromptUpload('u1', 'a.md', new Uint8Array([1]));
+  assert.equal(result.path, '/tmp/todex/file/u1/a.md');
+  assert.equal(calls[0].method, 'PUT');
+  assert.match(calls[0].url, /\/v2\/uploads\?name=a\.md&offset=0&uploadId=u1&replace=true$/);
+});
+
 test('link fingerprints hash only the head of the file', () => {
   const { createHash } = require('node:crypto');
   const hex = (bytes) => createHash('sha256').update(bytes).digest('hex');

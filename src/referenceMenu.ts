@@ -8,7 +8,7 @@ import { sshHostEndpoint, type SshHost } from './ssh';
  * inserts the same text or chip as before (`@path`, a skill chip, `#mcp`, a
  * conversation export), so prompts sent to agents keep their format.
  */
-export const REFERENCE_TYPES = ['file', 'folder', 'chat', 'skill', 'mcp', 'ssh', 'app'] as const;
+export const REFERENCE_TYPES = ['file', 'folder', 'chat', 'skill', 'mcp', 'ssh', 'app', 'agent'] as const;
 export type ReferenceType = (typeof REFERENCE_TYPES)[number];
 
 export const REFERENCE_SUGGESTION_LIMIT = 8;
@@ -151,6 +151,28 @@ export function buildAppReferenceSuggestions(
       label: app.name || app.id,
       description: describe(app),
       action: { kind: 'insert' as const, text: `@app:${app.id} ` },
+    }));
+}
+
+/** What `@agent:` needs of an agent preset (`AgentPreset` in v2). */
+export type AgentPresetLike = { id: string; name: string; description: string };
+
+/** `@agent:` lists the user's agent presets, matched on the name (spaces
+ * removed, as the trigger ends at whitespace) or the description. Picking one
+ * inserts an `@agent:<name>` mention; a name with whitespace is quoted so the
+ * agent sees where it ends. The `todex_agents` MCP server tells the agent to
+ * start that preset with `agent_run` `preset`. */
+export function buildAgentReferenceSuggestions(query: string, presets: readonly AgentPresetLike[]): ReferenceSuggestion[] {
+  const needle = query.toLowerCase();
+  return presets
+    .filter((preset) => !needle || preset.name.toLowerCase().replace(/\s+/g, '').includes(needle)
+      || preset.description.toLowerCase().includes(needle))
+    .slice(0, REFERENCE_SUGGESTION_LIMIT)
+    .map((preset) => ({
+      id: `agent:${preset.id}`,
+      label: preset.name,
+      description: preset.description.replace(/\s+/g, ' ').trim().slice(0, 80),
+      action: { kind: 'insert' as const, text: `@agent:${/\s/.test(preset.name) ? `"${preset.name}"` : preset.name} ` },
     }));
 }
 

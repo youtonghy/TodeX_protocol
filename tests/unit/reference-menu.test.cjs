@@ -18,7 +18,7 @@ test('parses the menu stage from the text after @', () => {
 test('lists types in a fixed order, narrowed by prefix', () => {
   const describe = (type) => `d-${type}`;
   assert.deepEqual(menu.buildReferenceTypeSuggestions('', describe).map((item) => item.label),
-    ['@file:', '@folder:', '@chat:', '@skill:', '@mcp:', '@ssh:', '@app:']);
+    ['@file:', '@folder:', '@chat:', '@skill:', '@mcp:', '@ssh:', '@app:', '@agent:']);
   assert.deepEqual(menu.buildReferenceTypeSuggestions('F', describe).map((item) => item.action.text), ['@file:', '@folder:']);
   assert.deepEqual(menu.buildReferenceTypeSuggestions('src/', describe), []);
   assert.equal(menu.buildReferenceTypeSuggestions('sk', describe)[0].description, 'd-skill');
@@ -87,4 +87,18 @@ test('app suggestions match name or id and insert an @app: id mention', () => {
   assert.equal(menu.referenceMenuState('app:text').type, 'app');
   const many = Array.from({ length: 20 }, (_, index) => ({ id: `a${index}`, name: `A${index}`, running: false }));
   assert.equal(menu.buildAppReferenceSuggestions('', many).length, menu.REFERENCE_SUGGESTION_LIMIT);
+});
+
+test('agent suggestions match name or description and insert an @agent: preset mention', () => {
+  const presets = [
+    { id: 'p1', name: '审查员', description: 'Reviews\nchanges' },
+    { id: 'p2', name: 'Code Writer', description: 'Writes code' },
+  ];
+  assert.deepEqual(menu.buildAgentReferenceSuggestions('', presets).map((item) => [item.id, item.label, item.description, item.action.text]), [
+    ['agent:p1', '审查员', 'Reviews changes', '@agent:审查员 '],
+    ['agent:p2', 'Code Writer', 'Writes code', '@agent:"Code Writer" '],
+  ]);
+  assert.deepEqual(menu.buildAgentReferenceSuggestions('codew', presets).map((item) => item.id), ['agent:p2']);
+  assert.deepEqual(menu.buildAgentReferenceSuggestions('REVIEW', presets).map((item) => item.id), ['agent:p1']);
+  assert.equal(menu.referenceMenuState('agent:rev').type, 'agent');
 });

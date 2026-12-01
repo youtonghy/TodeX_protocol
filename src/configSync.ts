@@ -134,6 +134,16 @@ export type ConfigSyncApi = Pick<
   | 'updateSshHost'
 >;
 
+/**
+ * Narrows a collection to what conversations with `agents` use: their accounts,
+ * CLI settings and instructions, user MCP servers and user skills (shared ones
+ * included), plus instruction and agent presets. Backend-wide settings (SSH,
+ * output filter, agent-local, history cleanup) and other agents' items are left
+ * out. Collect both sides with the same scope, or `planConfigSync` compares
+ * unlike sets.
+ */
+export type ConfigSyncScope = { agents: readonly ProviderKind[] };
+
 export type ConfigSyncBackend = {
   api: ConfigSyncApi;
   /** A workspace path that exists on this backend; catalog routes require one even for user scope. */
@@ -267,7 +277,11 @@ type SshHostPayload = { host: ManagedHost; fingerprint: string | null };
 
 // --- Collect ------------------------------------------------------------------
 
-type Collector = (backend: ConfigSyncBackend, snapshot: ConfigSyncSnapshot) => Promise<void>;
+type Collector = (backend: ConfigSyncBackend, snapshot: ConfigSyncSnapshot, scope?: ConfigSyncScope) => Promise<void>;
+
+function scoped<T extends string>(all: readonly T[], scope: ConfigSyncScope | undefined): T[] {
+  return scope ? all.filter(agent => (scope.agents as readonly string[]).includes(agent)) : [...all];
+}
 
 async function attempt(
   snapshot: ConfigSyncSnapshot,
@@ -284,8 +298,8 @@ async function attempt(
   }
 }
 
-const collectAccounts: Collector = async ({ api }, snapshot) => {
-  for (const agent of MANAGED_PROVIDER_AGENTS) {
+const collectAccounts: Collector = async ({ api }, snapshot, scope) => {
+  for (const agent of scoped(MANAGED_PROVIDER_AGENTS, scope)) {
     await attempt(snapshot, 'accounts', agent, async () => {
       const transfer = await api.exportAgentProviders(agent);
       for (const provider of transfer.providers) {
@@ -310,8 +324,8 @@ function withoutDefaultHostKeyTrust<T extends { acceptNewHostKeys?: boolean }>(s
   return rest as T;
 }
 
-const collectSettings: Collector = async ({ api }, snapshot) => {
-  const backendWide: Array<[ConfigSyncItemKind, () => Promise<unknown>]> = [
+const collectSettings: Collector = async ({ api }, snapshot, scope) => {
+  const backendWide: Array<[ConfigSyncItemKind, () => Promise<unknown>]> = scope ? [] : [
     ['sshSettings', async () => withoutDefaultHostKeyTrust(await api.getSshSettings())],
     ['outputFilter', () => api.getAgentOutputFilter()],
     ['agentLocal', () => api.getAgentLocal()],
@@ -348,7 +362,7 @@ const collectSettings: Collector = async ({ api }, snapshot) => {
     }
   });
 
-  for (const provider of INSTRUCTION_PROVIDERS) {
+  for (const provider of scoped(INSTRUCTION_PROVIDERS, scope)) {
     await attempt(snapshot, 'settings', `${provider} instructions`, async () => {
       const document = await api.getCliInstructions(provider);
       if (!document.exists) return;
@@ -363,7 +377,7 @@ const collectSettings: Collector = async ({ api }, snapshot) => {
     });
   }
 
-  for (const provider of SETTINGS_FILE_PROVIDERS) {
+  for (const provider of scoped(SETTINGS_FILE_PROVIDERS, scope)) {
     await attempt(snapshot, 'settings', `${provider} settings`, async () => {
       const document = await api.getCliSettings(provider);
       if (!document.exists) return;
@@ -397,8 +411,8 @@ function agentPresetPayload(preset: AgentPreset): AgentPresetPayload {
   };
 }
 
-const collectMcp: Collector = async ({ api, workspace }, snapshot) => {
-  for (const provider of CONFIG_SYNC_CATALOG_PROVIDERS) {
+const collectMcp: Collector = async ({ api, workspace }, snapshot, scope) => {
+  for (const provider of scoped(CONFIG_SYNC_CATALOG_PROVIDERS, scope)) {
     await attempt(snapshot, 'mcp', provider, async () => {
       const catalog = await api.listMcpCatalog(provider, workspace);
       if (catalog.editable === false) return;
@@ -430,9 +444,9 @@ function sortedFiles(files: SkillBundleFile[]): SkillBundleFile[] {
     .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 }
 
-const collectSkills: Collector = async ({ api, workspace }, snapshot) => {
+const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => {
   const seen = new Set<string>();
-  for (const provider of CONFIG_SYNC_CATALOG_PROVIDERS) {
+  for (const provider of scoped(CONFIG_SYNC_CATALOG_PROVIDERS, scope)) {
     await attempt(snapshot, 'skills', provider, async () => {
       const catalog = await api.listSkillCatalog(provider, workspace);
       if (catalog.editable === false) return;
@@ -476,7 +490,9 @@ function keyForHost(alias: string, identityFile: string | undefined, keys: SshKe
   return withPrivate.find(key => key.privateKeyPath === identityFile || key.name === base);
 }
 
-const collectSsh: Collector = async ({ api }, snapshot) => {
+const collectSsh: Collector = async ({ api }, snapshot, scope) => {
+  // SSH hosts belong to the backend, not to an agent.
+  if (scope) return;
   await attempt(snapshot, 'ssh', 'hosts', async () => {
     const [{ hosts }, { keys }] = await Promise.all([api.listSshHosts(), api.listSshKeys()]);
     snapshot.sshKeys = keys;
@@ -509,14 +525,15 @@ const COLLECTORS: Record<ConfigSyncCategory, Collector> = {
   ssh: collectSsh,
 };
 
-/** Reads every syncable item of `categories` from one backend. */
+/** Reads every syncable item of `categories` from one backend, narrowed to `scope` when given. */
 export async function collectConfigSync(
   backend: ConfigSyncBackend,
   categories: readonly ConfigSyncCategory[],
+  scope?: ConfigSyncScope,
 ): Promise<ConfigSyncSnapshot> {
   const snapshot: ConfigSyncSnapshot = { categories: [...categories], items: [], errors: [] };
   for (const category of CONFIG_SYNC_CATEGORIES) {
-    if (categories.includes(category)) await COLLECTORS[category](backend, snapshot);
+    if (categories.includes(category)) await COLLECTORS[category](backend, snapshot, scope);
   }
   return snapshot;
 }

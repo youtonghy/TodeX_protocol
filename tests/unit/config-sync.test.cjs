@@ -450,3 +450,51 @@ test('a route the daemon lacks drops the category silently; other failures are r
   assert.ok(!snapshot.items.some(i => i.kind === 'agentLocal'));
   assert.deepEqual(snapshot.errors, [{ category: 'settings', scope: 'outputFilter', message: 'boom' }]);
 });
+
+test('an agent scope collects only that agent and shared items, never backend-wide settings', async () => {
+  const files = [{ path: 'SKILL.md', contentBase64: b64('---\nname: s\n---\n'), executable: false }];
+  const source = fakeBackend({
+    providers: {
+      codex: [{ id: 'openai', name: 'OpenAI', settingsConfig: {} }],
+      'claude-code': [{ id: 'anthropic', name: 'Anthropic', settingsConfig: {} }],
+    },
+    sshSettings: { serverAliveEnabled: false, serverAliveInterval: 10, serverAliveCountMax: 1 },
+    presets: [{ id: 'p1', name: 'Terse', text: 'Be terse.', revision: 1, updatedAt: 0, usedBy: [] }],
+    instructions: { 'claude-code': { text: 'claude rules' }, codex: { text: 'codex rules' } },
+    cliSettings: { 'claude-code': { theme: 'dark' }, codex: { approval_policy: 'never' } },
+    mcp: { 'claude-code': { github: { command: 'npx' } }, codex: { other: { command: 'x' } } },
+    skills: {
+      'shared-user:s': { provider: 'codex', source: 'shared-user', name: 's', files },
+      'provider-user:c': { provider: 'claude-code', source: 'provider-user', name: 'c', files },
+      'provider-user:x': { provider: 'codex', source: 'provider-user', name: 'x', files },
+    },
+    hosts: [{ alias: 'h', source: 'managed', agentAccess: false, managed: { alias: 'h', hostName: 'h', authMethod: 'key' } }],
+  });
+  const target = fakeBackend();
+  const all = ['accounts', 'settings', 'mcp', 'skills', 'ssh'];
+  const scope = { agents: ['claude-code'] };
+  const [from, to] = await Promise.all([sync.collectConfigSync(source, all, scope), sync.collectConfigSync(target, all, scope)]);
+  assert.deepEqual(from.items.map(i => i.key).sort(), [
+    'accounts:claude-code:anthropic',
+    'mcp:claude-code:github',
+    'settings:cli:claude-code:theme',
+    'settings:instructions:claude-code',
+    'settings:preset:Terse',
+    'skills:claude-code:c',
+    'skills:shared:s',
+  ]);
+  assert.ok(!source.state.calls.length && !target.state.calls.length);
+  const entries = sync.planConfigSync(from, to);
+  const results = await sync.applyConfigSync(target, entries.filter(e => e.selected));
+  assert.ok(results.every(r => r.ok));
+  assert.deepEqual(target.state.providers.codex, [], 'another agent\'s accounts stay put');
+  assert.deepEqual(target.state.mcp.codex, undefined);
+  assert.equal(target.state.sshSettings.serverAliveInterval, 30, 'backend-wide settings stay put');
+
+  // The same scope again finds nothing left to write.
+  const again = sync.planConfigSync(
+    await sync.collectConfigSync(source, all, scope),
+    await sync.collectConfigSync(target, all, scope),
+  );
+  assert.deepEqual(again.filter(e => e.selected), []);
+});

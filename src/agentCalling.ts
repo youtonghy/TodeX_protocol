@@ -177,3 +177,55 @@ export function agentCallingToolSummary(argsText: string): string {
   const shortTask = task.length > 120 ? `${task.slice(0, 120)}…` : task;
   return [text('agent') || text('conversationId'), shortTask].filter(Boolean).join(' · ');
 }
+
+const TRUNCATED_TEXT_NOTE = '\n[output truncated]';
+
+function startedAt(turn: AgentCallTurn): number {
+  return Date.parse(turn.startedAt ?? '') || 0;
+}
+
+/** Whether a call event's recorded task (cut at 16 KiB) is `text`. */
+function sameTask(recorded: string, text: string): boolean {
+  if (!recorded || !text) return false;
+  if (recorded === text) return true;
+  return recorded.endsWith(TRUNCATED_TEXT_NOTE) && text.startsWith(recorded.slice(0, -TRUNCATED_TEXT_NOTE.length));
+}
+
+/**
+ * The agent call (child session and turn) an Agent Calling tool call of the
+ * parent is about, from its tool name and arguments (JSON text), or null:
+ * `agent_run` by its task (the first turn of a child), `agent_turn` by its
+ * conversation and message, `agent_wait` by its conversation and turn (the
+ * latest without one). Of several matches the newest wins. Clients use it to
+ * put a stop button and a "stopped by you" note on the tool's row.
+ */
+export function agentCallForTool(
+  name: string,
+  argsText: string,
+  calls: readonly AgentCallSession[],
+): { call: AgentCallSession; turn: AgentCallTurn } | null {
+  const tool = agentCallingToolFromName(name);
+  if (tool !== 'agent_run' && tool !== 'agent_turn' && tool !== 'agent_wait') return null;
+  const args = toolArgs(argsText);
+  if (!args) return null;
+  const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string) : '');
+  if (tool === 'agent_run') {
+    const task = text('text');
+    let found: { call: AgentCallSession; turn: AgentCallTurn } | null = null;
+    for (const call of calls) {
+      const turn = call.turns[0];
+      if (turn && sameTask(turn.text, task) && (!found || startedAt(turn) >= startedAt(found.turn))) found = { call, turn };
+    }
+    return found;
+  }
+  const call = calls.find(item => item.childConversationId === text('conversationId').trim());
+  if (!call?.turns.length) return null;
+  if (tool === 'agent_turn') {
+    const task = text('text');
+    const turn = [...call.turns].reverse().find(item => sameTask(item.text, task));
+    return turn ? { call, turn } : null;
+  }
+  const turnId = text('turnId').trim();
+  const turn = turnId ? call.turns.find(item => item.childTurnId === turnId) : call.turns[call.turns.length - 1];
+  return turn ? { call, turn } : null;
+}

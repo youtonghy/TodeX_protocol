@@ -194,3 +194,30 @@ test('agent calling tool names are recognised in every provider spelling', () =>
   assert.equal(calling.agentCallingToolPreset(JSON.stringify({ agent: 'codex', text: 'x' })), '');
   assert.equal(calling.agentCallingToolPreset('not json'), '');
 });
+
+test('agentCallForTool finds the call a tool row is about', () => {
+  const runArgs = JSON.stringify({ agent: 'codex', text: 'task t1' });
+  const state = apply(empty(),
+    started(1, 'c1', 't1'),
+    completed(2, 'c1', 't1'),
+    event(3, 'agent.call.started', { childConversationId: 'c1', childTurnId: 't2', agent: 'codex', text: 'fix it', status: 'running', startedAt: '2026-10-18T00:01:00.000Z' }),
+    started(4, 'c2', 't3'));
+  const calls = state.agentCalls;
+  const run = calling.agentCallForTool('mcp__todex_agents__agent_run', runArgs, calls);
+  assert.equal(run.call.childConversationId, 'c1');
+  assert.equal(run.turn.childTurnId, 't1');
+  const turn = calling.agentCallForTool('todex_agents.agent_turn', JSON.stringify({ conversationId: 'c1', text: 'fix it' }), calls);
+  assert.equal(turn.turn.childTurnId, 't2');
+  assert.equal(turn.turn.status, 'running');
+  const latest = calling.agentCallForTool('mcp__todex_agents__agent_wait', JSON.stringify({ conversationId: 'c1' }), calls);
+  assert.equal(latest.turn.childTurnId, 't2');
+  const named = calling.agentCallForTool('mcp__todex_agents__agent_wait', JSON.stringify({ conversationId: 'c1', turnId: 't1' }), calls);
+  assert.equal(named.turn.childTurnId, 't1');
+  // A task cut at 16 KiB still matches the full text.
+  const long = 'x'.repeat(20);
+  const cut = apply(empty(), started(1, 'c9', 't9', { text: `${long.slice(0, 10)}\n[output truncated]` })).agentCalls;
+  assert.equal(calling.agentCallForTool('mcp__todex_agents__agent_run', JSON.stringify({ text: long }), cut).turn.childTurnId, 't9');
+  assert.equal(calling.agentCallForTool('mcp__todex_agents__agent_run', JSON.stringify({ text: 'other' }), calls), null);
+  assert.equal(calling.agentCallForTool('mcp__todex_agents__agent_cancel', JSON.stringify({ conversationId: 'c1' }), calls), null);
+  assert.equal(calling.agentCallForTool('Bash', '{}', calls), null);
+});

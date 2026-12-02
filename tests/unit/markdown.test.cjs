@@ -86,3 +86,44 @@ test('inline links retain file targets and formatting survives streaming boundar
   assert.deepEqual(parseMarkdownInline('`[text](file)`'), [{ type: 'code', text: '[text](file)' }]);
   assert.deepEqual(parseMarkdownInline('https://example.com.'), [{ type: 'link', text: 'https://example.com', href: 'https://example.com' }, { type: 'text', text: '.' }]);
 });
+
+test('headings past ### stay headings and keep their level', () => {
+  assert.deepEqual(parseMarkdownBlocks('#### Four\n##### Five\n###### Six\n####### Seven'), [
+    { type: 'h3', text: 'Four', level: 4 }, { type: 'h3', text: 'Five', level: 5 }, { type: 'h3', text: 'Six', level: 6 },
+    { type: 'paragraph', text: '####### Seven' },
+  ]);
+});
+
+test('nested list items carry their depth', () => {
+  assert.deepEqual(parseMarkdownBlocks('- a\n  - b\n    1. c\n  - d\n- e\n\n  - f\ntext\n  - g'), [
+    { type: 'bullet', text: 'a' },
+    { type: 'bullet', text: 'b', depth: 1 },
+    { type: 'ordered', ordinal: '1', text: 'c', depth: 2 },
+    { type: 'bullet', text: 'd', depth: 1 },
+    { type: 'bullet', text: 'e' },
+    { type: 'bullet', text: 'f', depth: 1 },
+    { type: 'paragraph', text: 'text' },
+    { type: 'bullet', text: 'g' },
+  ]);
+});
+
+test('task list items carry a checked flag', () => {
+  assert.deepEqual(parseMarkdownBlocks('- [ ] todo\n- [x] done\n* [X] Done\n1. [ ] step\n- [] not a task\n- [ ]'), [
+    { type: 'bullet', text: 'todo', checked: false },
+    { type: 'bullet', text: 'done', checked: true },
+    { type: 'bullet', text: 'Done', checked: true },
+    { type: 'ordered', ordinal: '1', text: 'step', checked: false },
+    { type: 'bullet', text: '[] not a task' },
+    { type: 'bullet', text: '[ ]' },
+  ]);
+});
+
+test('strikethrough and images parse inline', () => {
+  const { parseMarkdownInline } = require(path.join(compiledDir, 'lib', 'markdown.js'));
+  assert.deepEqual(parseMarkdownInline('a ~~gone~~ b'), [{ type: 'text', text: 'a ' }, { type: 'strike', text: 'gone' }, { type: 'text', text: ' b' }]);
+  assert.deepEqual(parseMarkdownInline('~~open'), [{ type: 'text', text: '~~open' }]);
+  assert.deepEqual(parseMarkdownInline('![A cat](https://x.test/cat.png "Cat")'), [{ type: 'image', text: 'A cat', href: 'https://x.test/cat.png' }]);
+  assert.deepEqual(parseMarkdownInline('see ![](<./my pic.png>)'), [{ type: 'text', text: 'see ' }, { type: 'image', text: '', href: './my pic.png' }]);
+  assert.deepEqual(parseMarkdownInline('[link](https://x.test)'), [{ type: 'link', text: 'link', href: 'https://x.test' }]);
+  assert.deepEqual(parseMarkdownInline('`![x](y)`'), [{ type: 'code', text: '![x](y)' }]);
+});

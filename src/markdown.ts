@@ -1,24 +1,35 @@
+/**
+ * List items carry `depth` (0 when absent) for items indented under another
+ * item, and `checked` for GFM task items (`- [ ]` / `- [x]`). Headings deeper
+ * than `###` carry their real `level` (4–6) on an `h3` block, so a renderer
+ * that knows only three sizes still shows them as headings.
+ */
 export type MarkdownBlock =
-  | { type: 'h1' | 'h2' | 'h3' | 'bullet' | 'paragraph' | 'quote'; text: string }
-  | { type: 'ordered'; text: string; ordinal: string }
+  | { type: 'h1' | 'h2' | 'paragraph' | 'quote'; text: string }
+  | { type: 'h3'; text: string; level?: 4 | 5 | 6 }
+  | { type: 'bullet'; text: string; depth?: number; checked?: boolean }
+  | { type: 'ordered'; text: string; ordinal: string; depth?: number; checked?: boolean }
   | { type: 'codeblock'; code: string; language?: string }
   | { type: 'table'; header: string[]; rows: string[][] }
   | { type: 'rule' };
 
-export type MarkdownInline = { type: 'text' | 'bold' | 'italic' | 'code' | 'link'; text: string; href?: string };
+/** `strike`: GFM `~~text~~`. `image`: `![alt](src)`, `text` the alt (may be empty), `href` the source. */
+export type MarkdownInline = { type: 'text' | 'bold' | 'italic' | 'code' | 'link' | 'strike' | 'image'; text: string; href?: string };
 
 /** Incomplete streaming markup remains visible until its closing delimiter arrives. */
 export function parseMarkdownInline(text: string): MarkdownInline[] {
   const result: MarkdownInline[] = [];
-  const pattern = /(`+)([^`]*?)\1|\[([^\]]+)\]\((<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\n]+)\*|_([^_\n]+)_|https?:\/\/[^\s<>]+/g;
+  const pattern = /(`+)([^`]*?)\1|!\[([^\]]*)\]\((<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\)|\[([^\]]+)\]\((<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_|https?:\/\/[^\s<>]+/g;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const start = match.index!;
     if (start > cursor) result.push({ type: 'text', text: text.slice(cursor, start) });
     if (match[1]) result.push({ type: 'code', text: match[2] });
-    else if (match[3]) result.push({ type: 'link', text: match[3], href: match[4].replace(/^<|>$/g, '') });
-    else if (match[5] || match[6]) result.push({ type: 'bold', text: match[5] || match[6] });
-    else if (match[7] || match[8]) result.push({ type: 'italic', text: match[7] || match[8] });
+    else if (match[4]) result.push({ type: 'image', text: match[3], href: match[4].replace(/^<|>$/g, '') });
+    else if (match[5]) result.push({ type: 'link', text: match[5], href: match[6].replace(/^<|>$/g, '') });
+    else if (match[7] || match[8]) result.push({ type: 'bold', text: match[7] || match[8] });
+    else if (match[9]) result.push({ type: 'strike', text: match[9] });
+    else if (match[10] || match[11]) result.push({ type: 'italic', text: match[10] || match[11] });
     else {
       const href = match[0].replace(/[.,;!?，。；！]+$/, '');
       result.push({ type: 'link', text: href, href });
@@ -58,6 +69,15 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   let paragraph: string[] = [];
   const flush = () => { if (paragraph.length) blocks.push({ type: 'paragraph', text: paragraph.join('\n') }); paragraph = []; };
+  // Indents of the open list items, outermost first: a deeper indent nests
+  // under the item above it, a shallower one closes the items it is left of.
+  let listIndents: number[] = [];
+  const listDepth = (line: string): number => {
+    const indent = (line.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
+    while (listIndents.length && indent < listIndents[listIndents.length - 1]) listIndents.pop();
+    if (!listIndents.length || indent > listIndents[listIndents.length - 1]) listIndents.push(indent);
+    return listIndents.length - 1;
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
@@ -85,10 +105,23 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     const heading = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?$/);
     const bullet = trimmed.match(/^[-*•+]\s+(.*)$/);
     const ordered = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
-    if (heading) { flush(); blocks.push({ type: `h${Math.min(3, heading[1].length)}` as 'h1' | 'h2' | 'h3', text: heading[2] }); }
-    else if (/^(?:---+|___+|\*\*\*+)\s*$/.test(trimmed)) { flush(); blocks.push({ type: 'rule' }); }
-    else if (bullet) { flush(); blocks.push({ type: 'bullet', text: bullet[1] }); }
-    else if (ordered) { flush(); blocks.push({ type: 'ordered', ordinal: ordered[1], text: ordered[2] }); }
+    const isRule = /^(?:---+|___+|\*\*\*+)\s*$/.test(trimmed);
+    // A line flush left that is not an item ends the list; indented text under an item keeps it.
+    if (isRule || (!bullet && !ordered && !/^[ \t]/.test(line))) listIndents = [];
+    if (heading) {
+      flush();
+      const level = heading[1].length;
+      blocks.push(level <= 3 ? { type: `h${level}` as 'h1' | 'h2' | 'h3', text: heading[2] } : { type: 'h3', text: heading[2], level: level as 4 | 5 | 6 });
+    }
+    else if (isRule) { flush(); blocks.push({ type: 'rule' }); }
+    else if (bullet || ordered) {
+      flush();
+      const depth = listDepth(line);
+      const task = (bullet ? bullet[1] : ordered ? ordered[2] : '').match(/^\[([ xX])\]\s+(.*)$/);
+      const extra = { ...(depth ? { depth } : {}), ...(task ? { checked: task[1] !== ' ' } : {}) };
+      if (bullet) blocks.push({ type: 'bullet', text: task ? task[2] : bullet[1], ...extra });
+      else if (ordered) blocks.push({ type: 'ordered', ordinal: ordered[1], text: task ? task[2] : ordered[2], ...extra });
+    }
     else if (trimmed.startsWith('>')) { flush(); blocks.push({ type: 'quote', text: trimmed.replace(/^>\s?/, '') }); }
     else paragraph.push(line.trim());
   }

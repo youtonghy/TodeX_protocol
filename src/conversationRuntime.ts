@@ -5,8 +5,8 @@ import { assistantSegmentBase, classifyV2ConversationEvent, contextUsageFromV2Ev
 import type { ConversationContextUsage, TimelineEntry, UsageRecord } from './mobileParity';
 import { SSH_EXEC_RUN_LIMIT, parseAgentOutputRedactions, parseSshExecRedactedValues, parseSshExecTransfer, type SshExecLogin, type SshExecOutputChunk, type SshExecRun, type SshLoginOutcome } from './ssh';
 import type { AgentCameraCapture, DesktopBrowserActionEvent, DesktopCameraEndReason, DesktopComputerActionEvent } from './agentDesktop';
-import { AGENT_CALL_STATUSES, isActiveAgentCallStatus, type AgentCallError, type AgentCallSession, type AgentCallStatus, type AgentCallTurn } from './agentCalling';
-export type { AgentCallError, AgentCallSession, AgentCallStatus, AgentCallTurn } from './agentCalling';
+import { AGENT_CALL_STATUSES, AGENT_CALL_STOPPED_BY, isActiveAgentCallStatus, type AgentCallStoppedBy, type AgentCallError, type AgentCallSession, type AgentCallStatus, type AgentCallTurn } from './agentCalling';
+export type { AgentCallError, AgentCallSession, AgentCallStatus, AgentCallStoppedBy, AgentCallTurn } from './agentCalling';
 
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : {};
@@ -1283,6 +1283,8 @@ function projectAgentCall(state: ConversationRuntime, phase: string, payload: Re
       : reported && (phase !== 'updated' || isActiveAgentCallStatus(reported)) ? reported : earlier?.status ?? 'running';
     const output = typeof payload.output === 'string' ? payload.output : undefined;
     const error = phase === 'failed' ? agentCallError(payload.error) : undefined;
+    const stoppedBy = phase === 'cancelled' && (AGENT_CALL_STOPPED_BY as readonly string[]).includes(string(payload.stoppedBy))
+      ? string(payload.stoppedBy) as AgentCallStoppedBy : undefined;
     const durationMs = typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs) ? Math.max(0, payload.durationMs) : undefined;
     const turn: AgentCallTurn = {
       ...earlier,
@@ -1293,6 +1295,7 @@ function projectAgentCall(state: ConversationRuntime, phase: string, payload: Re
       ...(!earlier?.reasoningEffort && string(payload.reasoningEffort) ? { reasoningEffort: string(payload.reasoningEffort) } : {}),
       ...(!settled && output !== undefined ? { output } : {}),
       ...(!settled && error ? { error } : {}),
+      ...(!settled && stoppedBy ? { stoppedBy } : {}),
       ...(!settled && durationMs !== undefined ? { durationMs } : {}),
       ...(!earlier?.startedAt && phase === 'started' ? { startedAt: string(payload.startedAt) || event.time } : {}),
     };

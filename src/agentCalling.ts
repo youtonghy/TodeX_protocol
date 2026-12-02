@@ -42,6 +42,13 @@ export function isActiveAgentCallStatus(status: AgentCallStatus): boolean {
 
 export type AgentCallError = { code?: string; message: string };
 
+/** Who stopped a cancelled call: the user (in the child's conversation or a
+ * client's stop button), the calling agent (`agent_cancel`, or `agent_turn`
+ * with `interrupt`), or the parent's own turn ending. */
+export type AgentCallStoppedBy = 'user' | 'caller' | 'parent';
+
+export const AGENT_CALL_STOPPED_BY: readonly AgentCallStoppedBy[] = ['user', 'caller', 'parent'];
+
 /** One turn of a child conversation, started by `agent_run` or `agent_turn`. */
 export type AgentCallTurn = {
   childTurnId: string;
@@ -52,6 +59,8 @@ export type AgentCallTurn = {
   status: AgentCallStatus;
   output?: string;
   error?: AgentCallError;
+  /** Set on a cancelled turn (by backends that report it). */
+  stoppedBy?: AgentCallStoppedBy;
   /** ISO 8601. */
   startedAt?: string;
   durationMs?: number;
@@ -125,6 +134,8 @@ export type AgentCallCancelledEvent = {
   childConversationId: string;
   childTurnId: string;
   status: 'cancelled';
+  /** Absent from backends older than the field. */
+  stoppedBy?: AgentCallStoppedBy;
   output?: string;
   durationMs?: number;
 };

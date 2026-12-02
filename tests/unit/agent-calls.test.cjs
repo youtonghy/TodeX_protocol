@@ -76,6 +76,20 @@ test('failed and cancelled calls carry their error and output', () => {
   assert.equal(byId.c3.turns[0].output, 'half');
 });
 
+test('a cancelled call records who stopped it; unknown or missing values are left out', () => {
+  const state = apply(empty(),
+    started(1, 'c1', 't1'), started(2, 'c2', 't2'), started(3, 'c3', 't3'),
+    event(4, 'agent.call.cancelled', { childConversationId: 'c1', childTurnId: 't1', status: 'cancelled', stoppedBy: 'user' }),
+    event(5, 'agent.call.cancelled', { childConversationId: 'c2', childTurnId: 't2', status: 'cancelled', stoppedBy: 'someone' }),
+    event(6, 'agent.call.cancelled', { childConversationId: 'c3', childTurnId: 't3', status: 'cancelled' }),
+    // A duplicate cannot rewrite a settled turn.
+    event(7, 'agent.call.cancelled', { childConversationId: 'c3', childTurnId: 't3', status: 'cancelled', stoppedBy: 'caller' }));
+  const byId = Object.fromEntries(state.agentCalls.map(item => [item.childConversationId, item]));
+  assert.equal(byId.c1.turns[0].stoppedBy, 'user');
+  assert.equal('stoppedBy' in byId.c2.turns[0], false);
+  assert.equal('stoppedBy' in byId.c3.turns[0], false);
+});
+
 test('active sessions sort before settled ones and keep their slot while updating', () => {
   let state = apply(empty(), started(1, 'a', 'ta'), started(2, 'b', 'tb'), started(3, 'c', 'tc'));
   assert.deepEqual(state.agentCalls.map(item => item.childConversationId), ['c', 'b', 'a']);

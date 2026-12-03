@@ -63,6 +63,9 @@ test('ssh suggestions list only agent-access hosts and insert an @ssh: mention',
   assert.deepEqual(dev.action, { kind: 'insert', text: '@ssh:dev-vm ' });
   assert.deepEqual(menu.buildSshReferenceSuggestions('prod', hosts), []);
   assert.deepEqual(menu.buildSshReferenceSuggestions('none', hosts), []);
+  const many = Array.from({ length: menu.REFERENCE_SUGGESTION_LIMIT + 4 }, (_, index) => (
+    { alias: `h${index}`, source: 'managed', agentAccess: true, resolved: { hostName: `10.0.1.${index}`, identityFiles: [] } }));
+  assert.equal(menu.buildSshReferenceSuggestions('', many).length, many.length);
 });
 
 test('capability suggestions keep one kind', () => {

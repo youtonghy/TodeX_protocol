@@ -119,13 +119,14 @@ export function buildChatReferenceSuggestions(
  * (`agentAccess`); hosts without it are never offered. Picking one inserts an
  * `@ssh:<alias>` mention, and the agent drives the host through its `ssh_exec`
  * tool — the resulting `ssh.exec.*` activity shows in read-only tabs. Matches
- * on the alias or the resolved `user@host:port` endpoint. */
+ * on the alias or the resolved `user@host:port` endpoint. Every matching host
+ * is listed (the menu scrolls): the list is the user's own, so a bare `@ssh:`
+ * shows all of them instead of only the first few. */
 export function buildSshReferenceSuggestions(query: string, hosts: readonly SshHost[]): ReferenceSuggestion[] {
   const needle = query.toLowerCase();
   return hosts
     .filter((host) => host.agentAccess)
     .filter((host) => !needle || host.alias.toLowerCase().includes(needle) || sshHostEndpoint(host).toLowerCase().includes(needle))
-    .slice(0, REFERENCE_SUGGESTION_LIMIT)
     .map((host) => ({
       id: `ssh:${host.alias}`,
       label: host.alias,

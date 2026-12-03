@@ -4,7 +4,9 @@ import { sshHostEndpoint, type SshHost } from './ssh';
 
 /**
  * The composer `@` menu is two-level: `@` lists reference types, `@type:query`
- * searches one type. The type prefix is only menu navigation; picking an item
+ * searches one type. A type must be chosen first: text after a bare `@`
+ * (`@src`) only narrows the type rows and never searches, so `@folder:` lists
+ * folders alone. The type prefix is only menu navigation; picking an item
  * inserts the same text or chip as before (`@path`, a skill chip, `#mcp`, a
  * conversation export), so prompts sent to agents keep their format.
  */
@@ -16,7 +18,7 @@ export const REFERENCE_SUGGESTION_LIMIT = 8;
 export const TYPED_ENTRY_FETCH_LIMIT = 100;
 
 export type ReferenceMenuState =
-  /** No type chosen yet: type rows plus the plain `@path` file search. */
+  /** No type chosen yet: only the type rows, narrowed by the prefix. */
   | { stage: 'type'; prefix: string }
   | { stage: 'item'; type: ReferenceType; query: string };
 
@@ -45,7 +47,7 @@ export type ReferenceSuggestion = {
 const isReferenceType = (value: string): value is ReferenceType =>
   (REFERENCE_TYPES as readonly string[]).includes(value);
 
-/** Unknown prefixes (`@foo:bar`, `@C:/x`) stay a plain file search: file names may contain colons. */
+/** Unknown prefixes (`@foo:bar`, `@C:/x`) stay in the type stage and match no type. */
 export function referenceMenuState(query: string): ReferenceMenuState {
   const colon = query.indexOf(':');
   const type = colon > 0 ? query.slice(0, colon).toLowerCase() : '';
@@ -67,21 +69,19 @@ export function buildReferenceTypeSuggestions(
 }
 
 /**
- * `mode` undefined is the untyped `@query` search (unchanged behavior).
  * `file` lists files and offers folders as rows that browse into them;
  * `folder` lists folders as the final reference.
  */
 export function buildEntryReferenceSuggestions(
   entries: readonly WorkspaceEntryLike[],
-  mode?: 'file' | 'folder',
+  mode: 'file' | 'folder',
 ): ReferenceSuggestion[] {
   const shown = mode === 'folder' ? entries.filter((entry) => entry.kind === 'directory') : entries;
   return shown.slice(0, REFERENCE_SUGGESTION_LIMIT).map((entry) => {
     const directory = entry.kind === 'directory';
     const text = !directory ? `@${entry.path} `
       : mode === 'folder' ? `@${entry.path.replace(/\/+$/, '')}/ `
-        : mode === 'file' ? `@file:${entry.path.replace(/\/+$/, '')}/`
-          : `@${entry.path}`;
+        : `@file:${entry.path.replace(/\/+$/, '')}/`;
     return {
       id: `${entry.kind}:${entry.path}`,
       label: `@${directory ? `${entry.path.replace(/\/+$/, '')}/` : entry.path}`,

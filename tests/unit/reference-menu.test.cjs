@@ -9,7 +9,7 @@ test('parses the menu stage from the text after @', () => {
   assert.deepEqual(menu.referenceMenuState('Skill:git'), { stage: 'item', type: 'skill', query: 'git' });
   assert.deepEqual(menu.referenceMenuState('folder:'), { stage: 'item', type: 'folder', query: '' });
   assert.deepEqual(menu.referenceMenuState('chat:a:b'), { stage: 'item', type: 'chat', query: 'a:b' });
-  // Unknown prefixes and paths with colons stay a file search.
+  // Unknown prefixes and paths with colons stay in the type stage (no type matches).
   assert.deepEqual(menu.referenceMenuState('foo:bar'), { stage: 'type', prefix: 'foo:bar' });
   assert.deepEqual(menu.referenceMenuState('src/a:b'), { stage: 'type', prefix: 'src/a:b' });
   assert.deepEqual(menu.referenceMenuState(':x'), { stage: 'type', prefix: ':x' });
@@ -30,7 +30,6 @@ test('entry suggestions insert the provider-facing @path per mode', () => {
     { name: 'a.ts', path: 'src/a.ts', kind: 'file' },
   ];
   const texts = (mode) => menu.buildEntryReferenceSuggestions(entries, mode).map((item) => item.action.text);
-  assert.deepEqual(texts(undefined), ['@src', '@src/a.ts ']);
   assert.deepEqual(texts('file'), ['@file:src/', '@src/a.ts ']);
   assert.deepEqual(texts('folder'), ['@src/ ']);
   assert.deepEqual(menu.buildEntryReferenceSuggestions(entries, 'folder').map((item) => item.label), ['@src/']);

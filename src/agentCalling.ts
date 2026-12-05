@@ -15,15 +15,16 @@
 export const AGENT_CALLING_SERVER = 'todex_agents';
 
 /** Tools of {@link AGENT_CALLING_SERVER}; each mirrors an `/api/v1` endpoint. */
-export const AGENT_CALLING_TOOLS = ['agents_list', 'agent_run', 'agent_turn', 'agent_wait', 'agent_cancel'] as const;
+export const AGENT_CALLING_TOOLS = ['agents_list', 'agent_run', 'agent_turn', 'agent_wait', 'agent_status', 'agent_cancel'] as const;
 export type AgentCallingTool = typeof AGENT_CALLING_TOOLS[number];
 
-/** The `/api/v1` endpoint each tool mirrors (`agent_wait` has none). */
+/** The `/api/v1` endpoint each tool mirrors (`agent_wait` and `agent_status` have none). */
 export const AGENT_CALLING_TOOL_ENDPOINTS: Record<AgentCallingTool, string | null> = {
   agents_list: 'GET /agents',
   agent_run: 'POST /runs',
   agent_turn: 'POST /conversations/{id}/turns',
   agent_wait: null,
+  agent_status: null,
   agent_cancel: 'POST /conversations/{id}/cancel',
 };
 
@@ -64,6 +65,9 @@ export type AgentCallTurn = {
   /** ISO 8601. */
   startedAt?: string;
   durationMs?: number;
+  /** Started with `background: true`: the call returned at once, and the
+   * turn's end wakes the parent with a notice (see {@link agentCallNoticeTurnId}). */
+  background?: boolean;
 };
 
 /** A child conversation as the parent's journal describes it. */
@@ -99,6 +103,8 @@ export type AgentCallStartedEvent = {
   /** Set when the child runs an Agent preset (`GET /v2/agent-presets`). */
   presetId?: string;
   presetName?: string;
+  /** A background call: its end wakes the parent. */
+  background?: true;
   status: 'running';
   startedAt: string;
 };
@@ -228,4 +234,32 @@ export function agentCallForTool(
   const turnId = text('turnId').trim();
   const turn = turnId ? call.turns.find(item => item.childTurnId === turnId) : call.turns[call.turns.length - 1];
   return turn ? { call, turn } : null;
+}
+
+/**
+ * Prefix of the `clientRequestId` of a user message the backend wrote into
+ * the parent when a background agent call ended (the follow-up queue item
+ * `agent-call-<childTurnId>`). Such a message is TodeX's notice with the
+ * call's result, not something the user typed.
+ */
+export const AGENT_CALL_NOTICE_PREFIX = 'agent-call-';
+
+/** The child turn whose end a user message announces, from the message's
+ * `clientRequestId`, or '' when it is an ordinary message. */
+export function agentCallNoticeTurnId(clientRequestId: unknown): string {
+  if (typeof clientRequestId !== 'string' || !clientRequestId.startsWith(AGENT_CALL_NOTICE_PREFIX)) return '';
+  return clientRequestId.slice(AGENT_CALL_NOTICE_PREFIX.length);
+}
+
+/** The agent call (child session and turn) with turn `childTurnId`, or null. */
+export function agentCallForTurn(
+  childTurnId: string,
+  calls: readonly AgentCallSession[],
+): { call: AgentCallSession; turn: AgentCallTurn } | null {
+  if (!childTurnId) return null;
+  for (const call of calls) {
+    const turn = call.turns.find(item => item.childTurnId === childTurnId);
+    if (turn) return { call, turn };
+  }
+  return null;
 }

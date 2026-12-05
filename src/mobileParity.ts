@@ -20,6 +20,7 @@ import type {
 } from './v2';
 import { canonicalConversationEventType, normalizeConversationEvent, toAgentEventEnvelope } from './v2';
 import { isLoopbackHostname, isLoopbackUrl } from './loopback';
+import { agentCallNoticeTurnId } from './agentCalling';
 import { planReviewText } from './planReview';
 import { readSequenceOf } from './readPositions';
 
@@ -818,6 +819,10 @@ export type TimelineEntry = {
    * `parent_tool_use_id` frame). Subagent activity folds into the trace but
    * never splits the assistant stream it happens to interleave. */
   subagentId?: string;
+  /** TodeX's notice that a background agent call ended (a user message
+   * whose `clientRequestId` is `agent-call-<childTurnId>`): it opens the
+   * turn it woke instead of a user message. The subtitle holds the notice. */
+  agentCallNotice?: { childTurnId: string };
   /** Opens a turn the provider started on its own (`turn.started` with
    * `trigger: "provider"`): no user message precedes it, so the row says
    * why it began. The subtitle holds the provider's summary, if any. */
@@ -1365,6 +1370,10 @@ export function classifyV2ConversationEvent(
   }
 
   if (type === 'message.created' && (role === 'user' || role === 'human')) {
+    const noticeTurnId = agentCallNoticeTurnId(payload.clientRequestId);
+    if (noticeTurnId) {
+      return { id: eventId, kind: 'system', title: 'agent.call.notice', subtitle: content, agentCallNotice: { childTurnId: noticeTurnId }, ...base };
+    }
     return { id: eventId, kind: 'outgoing', title: 'You', subtitle: content, ...base };
   }
   if (type === 'message.completed' && (role === 'user' || role === 'human')) {

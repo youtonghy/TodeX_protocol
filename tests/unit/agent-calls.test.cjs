@@ -19,7 +19,8 @@ const completed = (sequence, child, turn, output = `done ${turn}`) => event(sequ
 
 test('constants name the todex_agents server and its tools', () => {
   assert.equal(calling.AGENT_CALLING_SERVER, 'todex_agents');
-  assert.deepEqual([...calling.AGENT_CALLING_TOOLS], ['agents_list', 'agent_run', 'agent_turn', 'agent_wait', 'agent_cancel']);
+  assert.deepEqual([...calling.AGENT_CALLING_TOOLS], ['agents_list', 'agent_run', 'agent_turn', 'agent_wait', 'agent_status', 'agent_cancel']);
+  assert.equal(calling.AGENT_CALLING_TOOL_ENDPOINTS.agent_status, null);
   assert.equal(calling.isAgentCallingTool('agent_run'), true);
   assert.equal(calling.isAgentCallingTool('browser_open'), false);
 });
@@ -220,4 +221,26 @@ test('agentCallForTool finds the call a tool row is about', () => {
   assert.equal(calling.agentCallForTool('mcp__todex_agents__agent_run', JSON.stringify({ text: 'other' }), calls), null);
   assert.equal(calling.agentCallForTool('mcp__todex_agents__agent_cancel', JSON.stringify({ conversationId: 'c1' }), calls), null);
   assert.equal(calling.agentCallForTool('Bash', '{}', calls), null);
+});
+
+test('a background call is marked, and its notice opens the turn it woke', () => {
+  const state = apply(empty(),
+    started(1, 'c1', 't1', { background: true }),
+    completed(2, 'c1', 't1'),
+    event(3, 'message.created', { role: 'user', content: '[TodeX] A background agent call you started has ended.', clientRequestId: 'agent-call-t1', turnId: 'wake-turn' }),
+    event(4, 'message.created', { role: 'user', content: 'hello', clientRequestId: 'client-1', turnId: 'next-turn' }));
+  assert.equal(state.agentCalls[0].turns[0].background, true);
+  const notice = state.timeline.find(entry => entry.id === 'event-3');
+  const message = state.timeline.find(entry => entry.id === 'event-4');
+  assert.equal(notice.kind, 'system');
+  assert.deepEqual(notice.agentCallNotice, { childTurnId: 't1' });
+  assert.match(notice.subtitle, /^\[TodeX\]/);
+  assert.equal(message.kind, 'outgoing');
+  assert.equal(message.agentCallNotice, undefined);
+  assert.equal(calling.agentCallNoticeTurnId('agent-call-t1'), 't1');
+  assert.equal(calling.agentCallNoticeTurnId('client-1'), '');
+  assert.equal(calling.agentCallNoticeTurnId(undefined), '');
+  assert.equal(calling.agentCallForTurn('t1', state.agentCalls).call.childConversationId, 'c1');
+  assert.equal(calling.agentCallForTurn('nope', state.agentCalls), null);
+  assert.equal(calling.agentCallForTurn('', state.agentCalls), null);
 });

@@ -1298,6 +1298,7 @@ function projectAgentCall(state: ConversationRuntime, phase: string, payload: Re
       ...(!settled && stoppedBy ? { stoppedBy } : {}),
       ...(!settled && durationMs !== undefined ? { durationMs } : {}),
       ...(!earlier?.startedAt && phase === 'started' ? { startedAt: string(payload.startedAt) || event.time } : {}),
+      ...(phase === 'started' && payload.background === true ? { background: true } : {}),
     };
     if (index >= 0) turns[index] = turn;
     else turns.push(turn);

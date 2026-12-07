@@ -342,6 +342,12 @@ export type PermissionRequestSummary = {
   host?: string;
   /** Start of the standard input a TodeX `ssh_exec` call writes (secrets redacted by the backend). */
   stdin?: string;
+  /** Files an ACP tool call names. */
+  paths?: string[];
+  /** Arguments of an ACP tool call that no other field shows. */
+  input?: string;
+  /** `input` is only the start of the arguments. */
+  inputTruncated?: boolean;
   /** The agent's own description of what the action is for. */
   description?: string;
   /** Why the provider asked, e.g. a Claude safety check that ignores bypass. */
@@ -350,14 +356,15 @@ export type PermissionRequestSummary = {
   safetyCheck: boolean;
 };
 
-/**
- * What a person needs to judge a tool permission. Reads the shared
- * `details.command` / `details.cwd` / `details.reason` keys (Codex native,
- * lifted by the daemon for Claude) plus Claude's own descriptive fields.
- */
 /** The tool name TodeX's `ssh_exec` approvals carry (`details.tool_name`). */
 export const SSH_EXEC_TOOL_NAME = 'mcp__todex_ssh__ssh_exec';
 
+/**
+ * What a person needs to judge a tool permission. Reads the shared
+ * `details.command` / `details.cwd` / `details.reason` keys (Codex native,
+ * lifted by the daemon for Claude and ACP agents), Claude's own descriptive
+ * fields, and the `paths` / `inputPreview` the daemon adds for ACP agents.
+ */
 export function permissionRequestSummary(request: PendingRequest): PermissionRequestSummary {
   const details = isObject(request.data.details) ? request.data.details : {};
   const input = isObject(details.input) ? details.input : {};
@@ -367,11 +374,15 @@ export function permissionRequestSummary(request: PendingRequest): PermissionReq
     : text(details.command);
   // TodeX's own `ssh_exec` approvals carry the call in `input`.
   const sshExec = details.tool_name === SSH_EXEC_TOOL_NAME;
+  const paths = Array.isArray(details.paths) ? details.paths.flatMap(path => text(path) ?? []) : [];
+  const preview = text(details.inputPreview);
   return {
     tool: text(details.tool_name),
     command: command ?? (sshExec ? text(input.command) : undefined),
     cwd: text(details.cwd) ?? (sshExec ? text(input.cwd) : undefined),
     ...(sshExec ? { host: text(input.host), stdin: text(input.stdinPreview) } : {}),
+    ...(paths.length ? { paths } : {}),
+    ...(preview ? { input: preview, inputTruncated: details.inputTruncated === true } : {}),
     description: text(details.description) ?? text(input.description),
     reason: text(details.reason) ?? text(details.decision_reason),
     safetyCheck: details.decision_reason_type === 'safetyCheck',

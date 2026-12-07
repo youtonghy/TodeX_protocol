@@ -177,6 +177,27 @@ export function buildAgentReferenceSuggestions(query: string, presets: readonly 
     }));
 }
 
+/** An agent put together in the composer instead of a preset. An unset model
+ * or effort is left to the calling agent. */
+export type CustomAgentMention = { agent: string; model?: string | null; reasoningEffort?: string | null };
+
+/** Whether `model` can be written in a quoted mention. */
+export const isMentionableModel = (model: string): boolean => !/["\r\n]/.test(model);
+
+/** The `@agent:"agent=codex model=gpt-6-astra reasoningEffort=high"` mention.
+ * The keys are the `agent_run` arguments the `todex_agents` MCP server tells
+ * the agent to pass; always quoted, so it ends where the quote does. */
+export function formatCustomAgentMention({ agent, model, reasoningEffort }: CustomAgentMention): string {
+  return `@agent:"agent=${agent}${model ? ` model=${model}` : ''}${reasoningEffort ? ` reasoningEffort=${reasoningEffort}` : ''}"`;
+}
+
+/** The parts of a custom agent mention, or null for any other text (a preset mention). */
+export function parseCustomAgentMention(text: string): CustomAgentMention | null {
+  // A model id may hold spaces; the agent and the effort never do.
+  const match = /^@agent:"agent=([^\s"]+)(?: model=([^"\r\n]+?))?(?: reasoningEffort=([^\s"]+))?"$/.exec(text.trim());
+  return match ? { agent: match[1], model: match[2] ?? null, reasoningEffort: match[3] ?? null } : null;
+}
+
 /** `items` should come from `buildCapabilitySuggestions` with a limit large
  * enough that filtering one kind still fills the list. */
 export function buildCapabilityReferenceSuggestions(

@@ -104,3 +104,21 @@ test('agent suggestions match name or description and insert an @agent: preset m
   assert.deepEqual(menu.buildAgentReferenceSuggestions('REVIEW', presets).map((item) => item.id), ['agent:p1']);
   assert.equal(menu.referenceMenuState('agent:rev').type, 'agent');
 });
+
+test('custom agent mentions name the agent_run arguments and read back', () => {
+  const full = { agent: 'codex', model: 'gpt-6-astra', reasoningEffort: 'high' };
+  assert.equal(menu.formatCustomAgentMention(full), '@agent:"agent=codex model=gpt-6-astra reasoningEffort=high"');
+  assert.equal(menu.formatCustomAgentMention({ agent: 'pi', model: null, reasoningEffort: null }), '@agent:"agent=pi"');
+  for (const value of [
+    full,
+    { agent: 'pi', model: null, reasoningEffort: null },
+    { agent: 'claude-code', model: 'opus[1m]', reasoningEffort: null },
+    { agent: 'opencode', model: 'openrouter/qwen:free', reasoningEffort: 'low' },
+    { agent: 'antigravity', model: 'Gemini 3 Pro (High)', reasoningEffort: 'high' },
+  ]) assert.deepEqual(menu.parseCustomAgentMention(menu.formatCustomAgentMention(value)), value);
+  for (const text of ['@agent:codex', '@agent:"Code Writer"', '@agent:"model=gpt-6-astra"', '@ssh:dev']) {
+    assert.equal(menu.parseCustomAgentMention(text), null);
+  }
+  assert.equal(menu.isMentionableModel('opus[1m]'), true);
+  assert.equal(menu.isMentionableModel('a"b'), false);
+});

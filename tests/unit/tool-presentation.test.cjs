@@ -114,6 +114,7 @@ test('calls are recognized as actions across providers', () => {
   assert.equal(action({ toolName: 'write_to_file', arguments: { TargetFile: '/r/b.ts' } }), 'edit');
   assert.equal(action({ toolName: 'run_command', arguments: { CommandLine: 'ls' } }), 'command');
   assert.equal(action({ toolName: 'search_web', arguments: { query: 'q' } }), 'web');
+  assert.equal(action({ toolName: 'invoke_subagent', arguments: { Prompt: 'p', TypeName: 'self' } }), 'agent');
   // Codex
   assert.equal(action({ type: 'commandExecution', command: 'ls' }), 'command');
   assert.equal(action({ type: 'fileChange', changes: [] }), 'edit');

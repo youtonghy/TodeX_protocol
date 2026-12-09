@@ -58,7 +58,7 @@ const ACTION_NAMES: Record<Exclude<ToolAction, 'other'>, readonly string[]> = {
   edit: ['edit', 'write', 'multiedit', 'notebookedit', 'writefile', 'writetofile', 'replacefilecontent', 'multireplacefilecontent', 'applypatch', 'patch'],
   command: ['bash', 'shell', 'localshell', 'runcommand', 'execcommand', 'commandstatus', 'sendcommandinput', 'readterminal'],
   web: ['websearch', 'webfetch', 'searchweb', 'readurlcontent', 'fetch'],
-  agent: ['task', 'agent', 'subagent', 'spawnagent'],
+  agent: ['task', 'agent', 'subagent', 'spawnagent', 'invokesubagent'],
 };
 const ACTION_BY_NAME = new Map<string, ToolAction>(
   Object.entries(ACTION_NAMES).flatMap(([action, names]) => names.map((name) => [name, action as ToolAction])),

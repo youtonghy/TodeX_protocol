@@ -38,6 +38,7 @@ import type {
 import type { AgentBrowserEngine, AgentBrowserHostApproval, AgentBrowserHosts, AgentBrowserProfile, AgentBrowserProfiles, AgentCameraSettingsUpdate, AgentComputerEngine, AgentComputerPermission, AgentDesktopSettings, AgentShot, CameraFrame, ComputerFrame, HostApps } from './agentDesktop';
 import type { AgentCallEventType } from './agentCalling';
 import type { PromptLinkRequest, PromptUploadChunkResult } from './promptUploads';
+import type { Transcript, TranscriptionSettings, TranscriptionSettingsInput } from './transcription';
 
 /**
  * Client-side guard for `conversation.*` commands sent over /v2/ws. The
@@ -1898,6 +1899,21 @@ export class V2ApiClient {
   /** CLIs that followed the preset keep their text as their own. */
   async deleteInstructionPreset(id: string): Promise<void> {
     await this.request(`/v2/instruction-presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Voice input settings; keys come back masked. */
+  async getTranscriptionSettings(): Promise<TranscriptionSettings> {
+    return this.request('/v2/transcription/settings');
+  }
+
+  /** Replaces the voice input settings; a masked key keeps the stored one. */
+  async setTranscriptionSettings(input: TranscriptionSettingsInput): Promise<TranscriptionSettings> {
+    return this.request('/v2/transcription/settings', { method: 'PUT', body: JSON.stringify(input) });
+  }
+
+  /** Transcribes one 16-bit PCM WAV clip with the picked speech service. */
+  async transcribeAudio(wav: Uint8Array, timeoutMs = 150_000): Promise<Transcript> {
+    return this.request('/v2/transcriptions', { method: 'POST', body: wav as Uint8Array<ArrayBuffer> }, timeoutMs);
   }
 
   async listAgentPresets(): Promise<{ presets: AgentPreset[] }> {

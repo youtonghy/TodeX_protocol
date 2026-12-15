@@ -32,6 +32,8 @@ export type ServerVersionInfo = {
   checkpoints?: number;
   /** `1` when `PUT /v2/uploads?replace=true` replaces an upload in place. */
   uploadReplace?: number;
+  /** `1` when the backend transcribes voice input (transcription.ts). */
+  transcription?: number;
 };
 
 export type BackendProbeResult = {
@@ -213,6 +215,7 @@ export async function probeBackendConnection(options: {
       ...(typeof versionJson.readSync === 'number' ? { readSync: versionJson.readSync } : {}),
       ...(typeof versionJson.checkpoints === 'number' ? { checkpoints: versionJson.checkpoints } : {}),
       ...(typeof versionJson.uploadReplace === 'number' ? { uploadReplace: versionJson.uploadReplace } : {}),
+      ...(typeof versionJson.transcription === 'number' ? { transcription: versionJson.transcription } : {}),
     };
     if (version.name && version.name !== 'todex-agentd') {
       const error = ConnectionError.protocolMismatch(`unexpected server name ${version.name}`);

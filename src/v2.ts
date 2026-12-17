@@ -880,6 +880,13 @@ export type AgentProvidersResponse = {
   updatedAt: number;
 };
 
+/** Outcome of `POST /v2/agent-providers/{agent}/restart-idle`. */
+export type AgentProviderRestartResult = {
+  restarted: boolean;
+  stoppedCount: number;
+  skippedBusy: boolean;
+};
+
 export type CatalogScope = 'user' | 'project';
 
 export type SkillCatalogDescriptor = {
@@ -2030,6 +2037,14 @@ export class V2ApiClient {
     return this.request(
       `/v2/agent-providers/${encodeURIComponent(agent)}/import`,
       { method: 'POST', body: JSON.stringify(transfer) },
+    );
+  }
+
+  /** Closes idle resident sessions for `agent` so newly saved config and models take effect. */
+  async restartIdleAgentProvider(agent: ManagedProviderAgent): Promise<AgentProviderRestartResult> {
+    return this.request(
+      `/v2/agent-providers/${encodeURIComponent(agent)}/restart-idle`,
+      { method: 'POST' },
     );
   }
 

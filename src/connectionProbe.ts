@@ -32,6 +32,9 @@ export type ServerVersionInfo = {
   checkpoints?: number;
   /** `1` when `PUT /v2/uploads?replace=true` replaces an upload in place. */
   uploadReplace?: number;
+  /** `1` when this client runs on the backend's machine, whatever address it
+   * uses, so `POST /v2/uploads/link` can name its files in place. */
+  uploadLink?: number;
   /** `1` when the backend transcribes voice input (transcription.ts). */
   transcription?: number;
 };
@@ -215,6 +218,7 @@ export async function probeBackendConnection(options: {
       ...(typeof versionJson.readSync === 'number' ? { readSync: versionJson.readSync } : {}),
       ...(typeof versionJson.checkpoints === 'number' ? { checkpoints: versionJson.checkpoints } : {}),
       ...(typeof versionJson.uploadReplace === 'number' ? { uploadReplace: versionJson.uploadReplace } : {}),
+      ...(typeof versionJson.uploadLink === 'number' ? { uploadLink: versionJson.uploadLink } : {}),
       ...(typeof versionJson.transcription === 'number' ? { transcription: versionJson.transcription } : {}),
     };
     if (version.name && version.name !== 'todex-agentd') {

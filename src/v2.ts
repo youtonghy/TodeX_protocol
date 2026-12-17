@@ -2793,9 +2793,10 @@ export class V2ApiClient {
 
   /**
    * Registers a file the client has on the daemon's machine
-   * (`POST /v2/uploads/link`), so a prompt can name it in place. Only IPC and
-   * direct loopback clients may; any failure (another machine behind a
-   * loopback tunnel, an older daemon) means the file must be uploaded.
+   * (`POST /v2/uploads/link`), so a prompt can name it in place. Only clients on
+   * that machine may (IPC, loopback, or where `/v2/version` reports
+   * `uploadLink`); any failure (another machine behind a loopback tunnel, an
+   * older daemon) means the file must be uploaded.
    */
   async linkPromptFile(request: PromptLinkRequest, timeoutMs?: number): Promise<PromptUploadChunkResult> {
     return this.request('/v2/uploads/link', {

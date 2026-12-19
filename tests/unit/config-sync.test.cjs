@@ -13,6 +13,7 @@ const b64 = text => Buffer.from(text).toString('base64');
 function fakeBackend(seed = {}) {
   const state = {
     providers: { codex: [], 'claude-code': [] },
+    providerMeta: {},
     sshSettings: { serverAliveEnabled: true, serverAliveInterval: 30, serverAliveCountMax: 3 },
     outputFilter: { enabled: false, categories: {} },
     agentLocal: { enabled: false },
@@ -32,6 +33,35 @@ function fakeBackend(seed = {}) {
   let nextId = 1;
   const log = (name, ...args) => state.calls.push([name, ...args]);
   const api = {
+    async listAgentProviders(agent) {
+      const names = agent ? [agent] : Object.keys(state.providers);
+      const agents = {};
+      for (const name of names) {
+        if (!state.providers[name]) continue;
+        const meta = state.providerMeta[name] ?? {};
+        agents[name] = {
+          agent: name,
+          mode: meta.mode ?? 'exclusive',
+          currentProviderId: meta.currentProviderId ?? null,
+          providers: structuredClone(state.providers[name]),
+          live: structuredClone(meta.live ?? (meta.mode === 'additive'
+            ? { kind: 'additive', providers: {}, selection: null, unmanagedProviders: [] }
+            : { kind: 'exclusive', configured: false, config: null, matchesCurrent: false })),
+        };
+      }
+      return { agents, updatedAt: 0 };
+    },
+    async activateAgentProvider(agent, id, modelId) {
+      log('activateAgentProvider', agent, id, modelId);
+      const meta = state.providerMeta[agent] ?? (state.providerMeta[agent] = {});
+      meta.currentProviderId = id;
+      if (meta.mode === 'additive') {
+        meta.live = { kind: 'additive', providers: {}, selection: { providerId: id, ...(modelId ? { modelId } : {}) }, unmanagedProviders: [] };
+      } else {
+        meta.live = { kind: 'exclusive', configured: true, config: {}, matchesCurrent: true };
+      }
+      return (await api.listAgentProviders(agent)).agents[agent];
+    },
     async exportAgentProviders(agent) {
       if (!state.providers[agent]) throw notFound();
       return { format: 'todex.agent-providers', version: 1, agent, exportedAt: 0, providers: structuredClone(state.providers[agent]) };
@@ -43,7 +73,7 @@ function fakeBackend(seed = {}) {
         const at = list.findIndex(p => p.id === provider.id);
         if (at >= 0) list[at] = structuredClone(provider); else list.push(structuredClone(provider));
       }
-      return {};
+      return (await api.listAgentProviders(agent)).agents[agent] ?? {};
     },
     async getSshSettings() { return structuredClone(state.sshSettings); },
     async setSshSettings(value) { log('setSshSettings'); state.sshSettings = structuredClone(value); return value; },
@@ -497,4 +527,58 @@ test('an agent scope collects only that agent and shared items, never backend-wi
     await sync.collectConfigSync(target, all, scope),
   );
   assert.deepEqual(again.filter(e => e.selected), []);
+});
+
+test('syncing accounts activates the source active provider on a fresh target, without overwriting existing selections', async () => {
+  const source = fakeBackend({
+    providers: {
+      'claude-code': [
+        { id: 'backup', name: 'Backup', settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: 'b' } } },
+        { id: 'primary', name: 'Primary', settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: 'p' } } },
+      ],
+      pi: [
+        { id: 'openrouter', name: 'OpenRouter', settingsConfig: { baseUrl: 'https://openrouter.ai/api/v1' } },
+      ],
+    },
+    providerMeta: {
+      'claude-code': { mode: 'exclusive', currentProviderId: 'primary', live: { kind: 'exclusive', configured: true, config: {}, matchesCurrent: true } },
+      pi: {
+        mode: 'additive',
+        currentProviderId: 'openrouter',
+        live: { kind: 'additive', providers: {}, selection: { providerId: 'openrouter', modelId: 'gpt-5' }, unmanagedProviders: [] },
+      },
+    },
+  });
+
+  // Fresh target: both exclusive and additive active providers are activated.
+  const freshTarget = fakeBackend({
+    providers: { 'claude-code': [], pi: [] },
+    providerMeta: {
+      'claude-code': { mode: 'exclusive', currentProviderId: null, live: { kind: 'exclusive', configured: false, config: null, matchesCurrent: false } },
+      pi: { mode: 'additive', currentProviderId: null, live: { kind: 'additive', providers: {}, selection: null, unmanagedProviders: [] } },
+    },
+  });
+  const { results } = await syncAll(source, freshTarget, ['accounts']);
+  assert.ok(results.every(r => r.ok));
+  assert.equal(freshTarget.state.providerMeta['claude-code'].currentProviderId, 'primary');
+  assert.equal(freshTarget.state.providerMeta.pi.currentProviderId, 'openrouter');
+  assert.deepEqual(
+    freshTarget.state.calls.filter(([fn]) => fn === 'activateAgentProvider'),
+    [
+      ['activateAgentProvider', 'claude-code', 'primary', undefined],
+      ['activateAgentProvider', 'pi', 'openrouter', 'gpt-5'],
+    ],
+  );
+
+  // Target with an unmanaged live login (exclusive) or existing selection (additive): never overwritten.
+  const configuredTarget = fakeBackend({
+    providers: { 'claude-code': [], pi: [] },
+    providerMeta: {
+      'claude-code': { mode: 'exclusive', currentProviderId: null, live: { kind: 'exclusive', configured: true, config: { manual: true }, matchesCurrent: false } },
+      pi: { mode: 'additive', currentProviderId: 'existing', live: { kind: 'additive', providers: {}, selection: { providerId: 'existing', modelId: 'm1' }, unmanagedProviders: [] } },
+    },
+  });
+  const second = await syncAll(source, configuredTarget, ['accounts']);
+  assert.ok(second.results.every(r => r.ok));
+  assert.deepEqual(configuredTarget.state.calls.filter(([fn]) => fn === 'activateAgentProvider'), []);
 });

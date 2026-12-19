@@ -132,7 +132,7 @@ export type ConfigSyncApi = Pick<
   | 'listSshKeys'
   | 'createSshHost'
   | 'updateSshHost'
->;
+> & Partial<Pick<V2ApiClient, 'listAgentProviders' | 'activateAgentProvider'>>;
 
 /**
  * Narrows a collection to what conversations with `agents` use: their accounts,
@@ -265,7 +265,14 @@ function item(
 
 // --- Payloads ----------------------------------------------------------------
 
-type ProviderPayload = { agent: ManagedProviderAgent; provider: Record<string, unknown> & { id: string } };
+type ProviderPayload = {
+  agent: ManagedProviderAgent;
+  provider: Record<string, unknown> & { id: string };
+  /** True when this profile is currently active on the source backend (excluded from the item hash). */
+  activeOnSource?: boolean;
+  /** Selected model id on the source backend for additive agents, when active. */
+  activeModelId?: string;
+};
 type ValuePayload = { value: unknown };
 type PresetPayload = { name: string; text: string };
 type AgentPresetPayload = AgentPresetInput;
@@ -299,13 +306,39 @@ async function attempt(
 }
 
 const collectAccounts: Collector = async ({ api }, snapshot, scope) => {
-  for (const agent of scoped(MANAGED_PROVIDER_AGENTS, scope)) {
+  const agents = scoped(MANAGED_PROVIDER_AGENTS, scope);
+  let activeByAgent: Partial<Record<ManagedProviderAgent, { id: string; modelId?: string }>> = {};
+  if (agents.length && api.listAgentProviders) {
+    try {
+      const response = await api.listAgentProviders(agents.length === 1 ? agents[0] : undefined);
+      for (const agent of agents) {
+        const bucket = response.agents?.[agent];
+        if (!bucket?.currentProviderId) continue;
+        const modelId = bucket.live?.kind === 'additive'
+          && bucket.live.selection?.providerId === bucket.currentProviderId
+          ? bucket.live.selection.modelId || undefined
+          : undefined;
+        activeByAgent[agent] = { id: bucket.currentProviderId, ...(modelId ? { modelId } : {}) };
+      }
+    } catch (error) {
+      if (!isNotFound(error)) {
+        // Active-selection metadata is advisory: account export still proceeds.
+      }
+    }
+  }
+  for (const agent of agents) {
     await attempt(snapshot, 'accounts', agent, async () => {
       const transfer = await api.exportAgentProviders(agent);
+      const active = activeByAgent[agent];
       for (const provider of transfer.providers) {
+        const isActive = active?.id === provider.id;
         snapshot.items.push(item(
           'accounts', 'agentProvider', `accounts:${agent}:${provider.id}`, agent, provider.name,
-          provider, { agent, provider } satisfies ProviderPayload,
+          provider, {
+            agent,
+            provider,
+            ...(isActive ? { activeOnSource: true, ...(active.modelId ? { activeModelId: active.modelId } : {}) } : {}),
+          } satisfies ProviderPayload,
         ));
       }
     });
@@ -838,14 +871,40 @@ export async function applyConfigSync(
   }
   for (const [agent, group] of providerGroups) {
     try {
-      await api.importAgentProviders(agent, {
+      const imported = await api.importAgentProviders(agent, {
         format: AGENT_PROVIDER_TRANSFER_FORMAT,
         version: 1,
         agent,
         exportedAt: Date.now(),
         providers: group.map(entry => (entry.source.payload as ProviderPayload).provider) as never,
       });
-      report(group.map(entry => entry.key));
+      const activeEntry = group.find(entry => (entry.source.payload as ProviderPayload).activeOnSource);
+      let activationError: unknown = undefined;
+      if (activeEntry && api.activateAgentProvider) {
+        const bucket = imported && 'currentProviderId' in imported
+          ? imported
+          : await api.listAgentProviders?.(agent).then(res => res.agents?.[agent]).catch(() => undefined);
+        const targetHasLive = bucket?.live?.kind === 'exclusive'
+          ? bucket.live.configured
+          : bucket?.live?.kind === 'additive'
+            ? Boolean(bucket.live.selection?.providerId)
+            : false;
+        if (bucket && !bucket.currentProviderId && !targetHasLive) {
+          const payload = activeEntry.source.payload as ProviderPayload;
+          try {
+            await api.activateAgentProvider(agent, payload.provider.id, payload.activeModelId);
+          } catch (error) {
+            if (!isNotFound(error)) activationError = error;
+          }
+        }
+      }
+      if (activationError !== undefined && activeEntry) {
+        const rest = group.filter(entry => entry.key !== activeEntry.key).map(entry => entry.key);
+        if (rest.length) report(rest);
+        report([activeEntry.key], activationError);
+      } else {
+        report(group.map(entry => entry.key));
+      }
     } catch (error) {
       report(group.map(entry => entry.key), error);
     }

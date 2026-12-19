@@ -16,6 +16,10 @@ export type ServerVersionInfo = {
   scratchWorkspaceRoot?: string;
   /** `1` when the backend serves end-to-end encrypted history (§5.4). */
   historyEncryption?: number;
+  /** `1` when the backend supports `history.keys.wrapsBatch`. */
+  historyWrapsBatch?: number;
+  /** `1` when the backend pushes global `conversation.list.updated` events. */
+  listEvents?: number;
   /** Where the backend runs; `host` when an older backend omits it. */
   deployment: BackendDeployment;
   /** Host ↔ backend folder pairs (trusted part); empty when none. */
@@ -211,6 +215,8 @@ export async function probeBackendConnection(options: {
       scratchWorkspaceRoot:
         typeof versionJson.scratch_workspace_root === 'string' ? versionJson.scratch_workspace_root : undefined,
       historyEncryption: typeof versionJson.historyEncryption === 'number' ? versionJson.historyEncryption : undefined,
+      ...(typeof versionJson.historyWrapsBatch === 'number' ? { historyWrapsBatch: versionJson.historyWrapsBatch } : {}),
+      ...(typeof versionJson.listEvents === 'number' ? { listEvents: versionJson.listEvents } : {}),
       deployment: parseBackendDeployment(versionJson.deployment),
       pathMappings: parsePathMappings(versionJson.pathMappings),
       ...(typeof versionJson.mesh === 'number' ? { mesh: versionJson.mesh } : {}),

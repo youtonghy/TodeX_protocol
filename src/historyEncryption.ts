@@ -37,6 +37,8 @@ export const HISTORY_KEY_REQUIRED = 'HISTORY_KEY_REQUIRED';
 export const HISTORY_ENCRYPTION_UPDATED = 'history.encryption.updated';
 /** `history.keys.*` / `history.grant.fulfill` batch ceiling. */
 export const HISTORY_BATCH_LIMIT = 500;
+/** `history.keys.wrapsBatch` max conversations per request. */
+export const HISTORY_WRAPS_BATCH_CONVERSATIONS = 100;
 
 /** History is always end-to-end encrypted; `'off'` only comes from backends
  * that predate forced encryption. */
@@ -115,7 +117,7 @@ export type HistoryCommandType =
   | 'history.encryption.get'
   | 'history.recipient.register' | 'history.recipient.revoke' | 'history.recovery.set'
   | 'history.grant.request' | 'history.grant.list' | 'history.grant.dismiss' | 'history.grant.fulfill'
-  | 'history.keys.list' | 'history.keys.wraps' | 'history.device.restore';
+  | 'history.keys.list' | 'history.keys.wraps' | 'history.keys.wrapsBatch' | 'history.device.restore';
 
 export type HistoryCommandFrame = { type: HistoryCommandType; payload: Record<string, unknown> };
 /** Sends one §7 command over the v2 socket and resolves its result payload. */
@@ -155,6 +157,22 @@ export const historyCommands = {
     return {
       type: 'history.keys.wraps',
       payload: { conversationId: requireText(conversationId, '会话'), kids: [...kids], ...(rid ? { rid } : {}) },
+    };
+  },
+  wrapsBatch: (items: readonly { conversationId: string; kids: readonly string[] }[], rid?: string): HistoryCommandFrame => {
+    if (!items.length || items.length > HISTORY_WRAPS_BATCH_CONVERSATIONS) {
+      throw new Error(`每次最多批量查询 ${HISTORY_WRAPS_BATCH_CONVERSATIONS} 个会话`);
+    }
+    let totalKids = 0;
+    const normalized = items.map((item) => {
+      if (!item.kids.length) throw new Error('每个会话至少需要查询 1 个密钥');
+      totalKids += item.kids.length;
+      return { conversationId: requireText(item.conversationId, '会话'), kids: [...item.kids] };
+    });
+    if (totalKids > HISTORY_BATCH_LIMIT) throw new Error(`每次最多查询 ${HISTORY_BATCH_LIMIT} 个密钥`);
+    return {
+      type: 'history.keys.wrapsBatch',
+      payload: { items: normalized, ...(rid ? { rid } : {}) },
     };
   },
   /** `complete` marks a grant's last batch (it may then carry no wraps). */
@@ -307,6 +325,28 @@ export function historyWrapsFetcher(send: HistoryCommandSender): HistoryWrapsFet
   return async ({ conversationId, kids, rid }) => parseWraps(await send(historyCommands.wraps(conversationId, kids, rid)));
 }
 
+export type HistoryWrapsBatchItem = { conversationId: string; kids: string[] };
+export type HistoryWrapsBatchFetcher = (request: {
+  items: HistoryWrapsBatchItem[];
+  rid: string;
+}) => Promise<Record<string, Record<string, HistoryWrappedKeyJson>>>;
+
+function parseWrapsBatch(value: Record<string, unknown>): Record<string, Record<string, HistoryWrappedKeyJson>> {
+  const wraps = record(value.wraps) ?? {};
+  const result: Record<string, Record<string, HistoryWrappedKeyJson>> = {};
+  for (const [conversationId, entries] of Object.entries(wraps)) {
+    const map = record(entries);
+    if (!map) continue;
+    result[conversationId] = parseWraps({ wraps: map });
+  }
+  return result;
+}
+
+/** `history.keys.wrapsBatch` through a command sender, for multi-conversation wrap prefetch. */
+export function historyWrapsBatchFetcher(send: HistoryCommandSender): HistoryWrapsBatchFetcher {
+  return async ({ items, rid }) => parseWrapsBatch(await send(historyCommands.wrapsBatch(items, rid)));
+}
+
 // ---------------------------------------------------------------------------
 // Decryption
 
@@ -320,6 +360,8 @@ export type HistoryDecryptorOptions = {
    * imported recovery seed. Copied; `clear()` zeroes the copies. */
   seeds?: readonly Uint8Array[];
   fetchWraps: HistoryWrapsFetcher;
+  /** Optional multi-conversation batch fetcher (`history.keys.wrapsBatch`). */
+  fetchWrapsBatch?: HistoryWrapsBatchFetcher;
   /** Unwrapped DEKs kept (LRU). Default 512. */
   maxKeys?: number;
   /** How long a kid without a usable wrap stays locked before it is asked
@@ -357,6 +399,7 @@ export class HistoryDecryptor {
   private seeds: { seed: Uint8Array; rid: string; publicKey: Uint8Array }[] = [];
   private readonly keys = new Map<string, CachedKey>();
   private readonly fetchWraps: HistoryWrapsFetcher;
+  private readonly fetchWrapsBatch?: HistoryWrapsBatchFetcher;
   private readonly maxKeys: number;
   private readonly missingTtlMs: number;
   private readonly inflateFrame?: HistoryDecryptorOptions['inflateFrame'];
@@ -371,6 +414,7 @@ export class HistoryDecryptor {
 
   constructor(options: HistoryDecryptorOptions) {
     this.fetchWraps = options.fetchWraps;
+    this.fetchWrapsBatch = options.fetchWrapsBatch;
     this.maxKeys = Math.max(1, options.maxKeys ?? 512);
     this.missingTtlMs = options.missingTtlMs ?? 30_000;
     this.inflateFrame = options.inflateFrame;
@@ -456,6 +500,113 @@ export class HistoryDecryptor {
       }
     }
     await Promise.all([...pending].map(([scope, kids]) => this.ensureKeys(scope, [...kids])));
+  }
+
+  /**
+   * Prefetches wraps for multiple conversations in batched `history.keys.wrapsBatch`
+   * round trips (falling back to per-conversation `ensureKeys` when no batch
+   * fetcher is configured). Optional `yieldTurn` lets mobile clients yield the
+   * JS thread before each X-Wing key unwrap after the network batch arrives.
+   */
+  async prefetchConversationKeys(
+    entries: readonly { conversationId: string; kids: readonly string[] }[],
+    options: { yieldTurn?: () => Promise<void> } = {},
+  ): Promise<void> {
+    const wantedByScope = new Map<string, string[]>();
+    const waits: Promise<void>[] = [];
+    for (const entry of entries) {
+      if (!entry.conversationId) continue;
+      for (const kid of new Set(entry.kids)) {
+        if (!kid) continue;
+        if (this.cachedEntry(entry.conversationId, kid)) continue;
+        const key = `${entry.conversationId}\0${kid}`;
+        const running = this.inflight.get(key);
+        if (running) {
+          waits.push(running);
+          continue;
+        }
+        if (!isKidText(kid)) {
+          this.remember(entry.conversationId, kid, { missingUntil: this.now() + this.missingTtlMs });
+          continue;
+        }
+        let list = wantedByScope.get(entry.conversationId);
+        if (!list) wantedByScope.set(entry.conversationId, list = []);
+        if (!list.includes(kid)) list.push(kid);
+      }
+    }
+    if (!wantedByScope.size) {
+      if (waits.length) await Promise.all(waits);
+      return;
+    }
+    if (!this.fetchWrapsBatch) {
+      await Promise.all([
+        ...waits,
+        ...[...wantedByScope].map(([scope, kids]) => this.ensureKeys(scope, kids)),
+      ]);
+      return;
+    }
+    const fetchBatch = this.fetchWrapsBatch;
+    const allScopes = [...wantedByScope.entries()];
+    const work = (async () => {
+      let remaining = allScopes.map(([conversationId, kids]) => ({ conversationId, kids }));
+      for (const { seed, rid } of this.seeds) {
+        if (!remaining.length) break;
+        const nextRemaining: HistoryWrapsBatchItem[] = [];
+        // Partition into batches respecting both conversation and total kid caps.
+        let cursor = 0;
+        while (cursor < remaining.length) {
+          const batch: HistoryWrapsBatchItem[] = [];
+          let kidCount = 0;
+          while (cursor < remaining.length && batch.length < HISTORY_WRAPS_BATCH_CONVERSATIONS) {
+            const item = remaining[cursor];
+            if (item.kids.length > HISTORY_BATCH_LIMIT) {
+              if (batch.length > 0) break;
+              batch.push({ conversationId: item.conversationId, kids: item.kids.slice(0, HISTORY_BATCH_LIMIT) });
+              remaining[cursor] = { conversationId: item.conversationId, kids: item.kids.slice(HISTORY_BATCH_LIMIT) };
+              break;
+            }
+            if (kidCount + item.kids.length > HISTORY_BATCH_LIMIT) break;
+            batch.push(item);
+            kidCount += item.kids.length;
+            cursor += 1;
+          }
+          const byConversation = await fetchBatch({ items: batch, rid });
+          for (const item of batch) {
+            const wraps = byConversation[item.conversationId] ?? {};
+            const unresolved: string[] = [];
+            for (const kid of item.kids) {
+              const wrapped = wraps[kid];
+              if (!wrapped) {
+                unresolved.push(kid);
+                continue;
+              }
+              if (options.yieldTurn) await options.yieldTurn();
+              const key = unwrapWith(seed, wrapped, kid, rid);
+              if (key) this.remember(item.conversationId, kid, { key });
+              else unresolved.push(kid);
+            }
+            if (unresolved.length) nextRemaining.push({ conversationId: item.conversationId, kids: unresolved });
+          }
+        }
+        remaining = nextRemaining;
+      }
+      const missingUntil = this.now() + this.missingTtlMs;
+      for (const item of remaining) {
+        for (const kid of item.kids) this.remember(item.conversationId, kid, { missingUntil });
+      }
+    })();
+    for (const [scope, kids] of allScopes) {
+      for (const kid of kids) this.inflight.set(`${scope}\0${kid}`, work);
+    }
+    waits.push(work.finally(() => {
+      for (const [scope, kids] of allScopes) {
+        for (const kid of kids) {
+          const cacheKey = `${scope}\0${kid}`;
+          if (this.inflight.get(cacheKey) === work) this.inflight.delete(cacheKey);
+        }
+      }
+    }));
+    await Promise.all(waits);
   }
 
   /** Synchronous form for live frames: `null` when a wrap must be fetched
@@ -668,7 +819,7 @@ export class HistoryDecryptor {
  * a key that does not open it (damaged or forged content). */
 type FrameFailure = 'locked' | 'corrupt';
 type Opened = Record<string, unknown> | FrameFailure;
-const RECENT_FRAMES = 2;
+const RECENT_FRAMES = 8;
 
 function sameFrame(a: HistoryFrame, b: HistoryFrame): boolean {
   return a.kid === b.kid && a.stream === b.stream && a.counter === b.counter && a.c === b.c && a.ct === b.ct;

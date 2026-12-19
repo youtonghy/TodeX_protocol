@@ -136,6 +136,13 @@ export type SecureTransportOptions = {
    * `fetchStream` bodies are not capped.
    */
   maxResponseBytes?: number;
+  /**
+   * Inflates a gzip-compressed inner response of a sealed request
+   * (`Content-Encoding: gzip`). Defaults to `DecompressionStream('gzip')` when
+   * the runtime provides it; when absent (e.g. Hermes without an injected
+   * gunzipper), sealed requests omit `Accept-Encoding: gzip`.
+   */
+  gunzip?: (bytes: Uint8Array, maxBytes: number) => Uint8Array | Promise<Uint8Array>;
 };
 
 export type SecureRequest = {
@@ -625,6 +632,36 @@ function frameBytes(data: unknown): Uint8Array | null {
   return null;
 }
 
+async function defaultGunzip(bytes: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.length) continue;
+      size += value.length;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw ConnectionError.responseTooLarge(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
 export function createSecureTransport(options: SecureTransportOptions): SecureTransport {
   const profile = { ...options.profile, serverUrl: httpServerUrl(options.profile.serverUrl) };
   const mode = secureTransportMode(profile);
@@ -633,6 +670,7 @@ export function createSecureTransport(options: SecureTransportOptions): SecureTr
   const maxBodyBytes = options.maxBodyBytes ?? MAX_REST_BODY_BYTES;
   const maxResponseBytes = options.maxResponseBytes ?? MAX_REST_RESPONSE_BYTES;
   const maxSealedResponseBytes = maxSealedRestResponseBytes(maxResponseBytes);
+  const gunzip = options.gunzip ?? (typeof DecompressionStream === 'function' ? defaultGunzip : null);
   const fetchImpl = (): typeof fetch => {
     if (options.fetchImpl) return options.fetchImpl;
     const ipc = ipcFetchImplFor(profile.serverUrl);
@@ -693,10 +731,13 @@ export function createSecureTransport(options: SecureTransportOptions): SecureTr
     }
 
     const protocol = pinnedProtocol(profile) as SecureTransportProtocol;
+    const sealedInner = !streaming && gunzip && !('accept-encoding' in inner.headers)
+      ? { ...inner, headers: { ...inner.headers, 'accept-encoding': 'gzip' } }
+      : inner;
     const sealed = sealRestRequest({
       protocol,
       serverPublicKey: profile.encryptionPublicKey,
-      request: inner,
+      request: sealedInner,
     });
     let response: Response;
     try {
@@ -743,7 +784,16 @@ export function createSecureTransport(options: SecureTransportOptions): SecureTr
     const opened = openRestResponse(sealed.context, raw);
     // The raw cap allows for the largest head; the inner body has its own.
     if (opened.body.length > maxResponseBytes) throw ConnectionError.responseTooLarge(maxResponseBytes);
-    return { status: opened.status, headers: opened.headers, body: opened.body };
+    let body = opened.body;
+    let headers = opened.headers;
+    if (headers['content-encoding']?.toLowerCase().trim() === 'gzip' && body.length > 0) {
+      if (!gunzip) throw new TransportCryptoError('gzip inner response without a decompressor');
+      body = await gunzip(body, maxResponseBytes);
+      if (body.length > maxResponseBytes) throw ConnectionError.responseTooLarge(maxResponseBytes);
+      const { 'content-encoding': _removed, ...restHeaders } = headers;
+      headers = restHeaders;
+    }
+    return { status: opened.status, headers, body };
   };
 
   const send = async (request: SecureRequest, streaming: boolean): Promise<SecureResponse | SecureStreamResponse> => {

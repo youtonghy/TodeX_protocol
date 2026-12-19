@@ -47,6 +47,37 @@ import type { Transcript, TranscriptionSettings, TranscriptionSettingsInput } fr
  */
 export const MAX_MESSAGE_SIZE = 4 * 1024 * 1024;
 
+/** Result of a conditional GET using `If-None-Match` / `ETag`. */
+export type ConditionalJsonResponse<T> =
+  | { notModified: true; etag?: string }
+  | { notModified: false; etag?: string; data: T };
+
+/** Global server frame pushed when the conversation list changes (never carries plaintext titles or messages). */
+export const CONVERSATION_LIST_UPDATED = 'conversation.list.updated';
+
+export type ConversationListUpdateReason = 'created' | 'updated' | 'deleted' | 'status' | 'scheduled' | 'cleanup';
+
+export type ConversationListUpdate = {
+  reason: ConversationListUpdateReason | (string & {});
+  conversationId?: string;
+  status?: string;
+  updatedAt?: string;
+  deleted?: boolean;
+};
+
+export function parseConversationListUpdate(value: unknown): ConversationListUpdate | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  if (typeof source.reason !== 'string' || !source.reason) return null;
+  return {
+    reason: source.reason,
+    ...(typeof source.conversationId === 'string' && source.conversationId ? { conversationId: source.conversationId } : {}),
+    ...(typeof source.status === 'string' && source.status ? { status: source.status } : {}),
+    ...(typeof source.updatedAt === 'string' && source.updatedAt ? { updatedAt: source.updatedAt } : {}),
+    ...(source.deleted === true ? { deleted: true } : {}),
+  };
+}
+
 export type PermissionMode = 'ask' | 'accept-edits' | 'auto' | 'full-access';
 export type WorkMode = 'plan' | 'implement';
 
@@ -2172,6 +2203,16 @@ export class V2ApiClient {
     return this.request(options.includeChildren ? '/v2/conversations?includeChildren=true' : '/v2/conversations');
   }
 
+  /** Conditional `GET /v2/conversations` using `If-None-Match` / `ETag`. */
+  async listConversationsConditional(
+    options: { includeChildren?: boolean; ifNoneMatch?: string } = {},
+  ): Promise<ConditionalJsonResponse<{ conversations: ConversationManifest[] }>> {
+    return this.requestConditional(
+      options.includeChildren ? '/v2/conversations?includeChildren=true' : '/v2/conversations',
+      options.ifNoneMatch,
+    );
+  }
+
   async updateConversation(id: string, input: { title?: string; archived?: boolean }): Promise<ConversationManifest> {
     return this.request(`/v2/conversations/${encodeURIComponent(id)}`, {
       method: 'PATCH', body: JSON.stringify(input),
@@ -2827,6 +2868,56 @@ export class V2ApiClient {
       timeoutMs,
       'bytes',
     );
+  }
+
+  /** Conditional GET returning `304 Not Modified` when `ifNoneMatch` matches the server's `ETag`. */
+  async requestConditional<T>(
+    pathAndQuery: string,
+    ifNoneMatch?: string,
+    timeoutMs = this.timeout,
+  ): Promise<ConditionalJsonResponse<T>> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const queryAt = pathAndQuery.indexOf('?');
+      const path = queryAt < 0 ? pathAndQuery : pathAndQuery.slice(0, queryAt);
+      const query = queryAt < 0 ? '' : pathAndQuery.slice(queryAt + 1);
+      const headers: Record<string, string> = { accept: 'application/json' };
+      if (ifNoneMatch) headers['if-none-match'] = ifNoneMatch;
+      if (this.authToken) headers.authorization = `Bearer ${this.authToken}`;
+      const response = await this.transport.fetch({
+        method: 'GET',
+        path,
+        query,
+        headers,
+        signal: controller.signal,
+      });
+      const etag = response.headers.etag || undefined;
+      if (response.status === 304) return { notModified: true, etag };
+      if (response.status < 200 || response.status >= 300) {
+        const backendError = parseErrorBody(response.body);
+        const backendCode = typeof backendError?.code === 'string' ? backendError.code : undefined;
+        const backendMessage = typeof backendError?.message === 'string' ? backendError.message : undefined;
+        if (isAuthenticationFailure(response.status, backendCode)) {
+          throw ConnectionError.authenticationFailed(response.status);
+        }
+        throw ConnectionError.apiRequestFailed(response.status, backendCode, backendMessage);
+      }
+      const data = JSON.parse(new TextDecoder().decode(response.body)) as T;
+      return { notModified: false, etag, data };
+    } catch (error: unknown) {
+      if (error instanceof ConnectionError) throw error;
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw ConnectionError.timeout(`Request timeout after ${timeoutMs}ms`);
+      }
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (errorMessage?.toLowerCase().includes('network') || errorMessage?.toLowerCase().includes('fetch')) {
+        throw ConnectionError.networkOffline(errorMessage);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   private async request<T>(

@@ -91,16 +91,18 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
     if (!trimmed) { flush(); continue; }
-    const header = tableCells(line);
-    const separator = i + 1 < lines.length ? tableCells(lines[i + 1]) : [];
-    if (line.includes('|') && header.length > 1 && separator.length === header.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
-      flush(); i++;
-      const rows: string[][] = [];
-      while (i + 1 < lines.length && lines[i + 1].trim() && lines[i + 1].includes('|')) {
-        const cells = tableCells(lines[++i]);
-        rows.push(header.map((_, column) => cells[column] || ''));
+    if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|')) {
+      const header = tableCells(line);
+      const separator = tableCells(lines[i + 1]);
+      if (header.length > 1 && separator.length === header.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+        flush(); i++;
+        const rows: string[][] = [];
+        while (i + 1 < lines.length && lines[i + 1].trim() && lines[i + 1].includes('|')) {
+          const cells = tableCells(lines[++i]);
+          rows.push(header.map((_, column) => cells[column] || ''));
+        }
+        blocks.push({ type: 'table', header, rows }); continue;
       }
-      blocks.push({ type: 'table', header, rows }); continue;
     }
     const heading = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?$/);
     const bullet = trimmed.match(/^[-*•+]\s+(.*)$/);
@@ -127,4 +129,146 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   }
   flush();
   return blocks;
+}
+
+/**
+ * Snapshot of a streaming Markdown parse up to the last safe blank-line
+ * boundary (outside code fences and with `listIndents` empty), where parser
+ * state is identical to a fresh parse. Reusing it turns O(N^2) per-delta
+ * re-parsing of growing replies into O(tail).
+ */
+export type IncrementalMarkdownState = {
+  /** Normalized (`\n`-only) source string up to the safe split offset. */
+  prefix: string;
+  /** Exact blocks emitted for `prefix`. */
+  prefixBlocks: MarkdownBlock[];
+  /** Full normalized source string from the previous parse. */
+  raw: string;
+  /** Full parsed blocks for `raw`. */
+  blocks: MarkdownBlock[];
+};
+
+function parseWithSafePrefix(normalized: string): { blocks: MarkdownBlock[]; prefix: string; prefixBlocks: MarkdownBlock[] } {
+  const lines = normalized.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let paragraph: string[] = [];
+  const flush = () => { if (paragraph.length) blocks.push({ type: 'paragraph', text: paragraph.join('\n') }); paragraph = []; };
+  let listIndents: number[] = [];
+  const listDepth = (line: string): number => {
+    const indent = (line.match(/^[ \t]*/)?.[0] ?? '').replace(/\t/g, '    ').length;
+    while (listIndents.length && indent < listIndents[listIndents.length - 1]) listIndents.pop();
+    if (!listIndents.length || indent > listIndents[listIndents.length - 1]) listIndents.push(indent);
+    return listIndents.length - 1;
+  };
+  let safeEnd = 0;
+  let safeBlockCount = 0;
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineEnd = offset + line.length + (i + 1 < lines.length ? 1 : 0);
+    const trimmed = line.trim();
+    const fence = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      flush();
+      const code: string[] = [];
+      const closing = new RegExp(`^${fence[1][0]}{${fence[1].length},}\\s*$`);
+      let endOffset = lineEnd;
+      while (++i < lines.length) {
+        const nextLine = lines[i];
+        endOffset += nextLine.length + (i + 1 < lines.length ? 1 : 0);
+        if (closing.test(nextLine.trim())) break;
+        code.push(nextLine);
+      }
+      blocks.push({ type: 'codeblock', code: code.join('\n'), language: fence[2].trim() });
+      offset = endOffset;
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      if (listIndents.length === 0) {
+        safeEnd = lineEnd;
+        safeBlockCount = blocks.length;
+      }
+      offset = lineEnd;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|')) {
+      const header = tableCells(line);
+      const separator = tableCells(lines[i + 1]);
+      if (header.length > 1 && separator.length === header.length && separator.every(cell => /^:?-{3,}:?$/.test(cell))) {
+        flush();
+        i++;
+        let endOffset = lineEnd + lines[i].length + (i + 1 < lines.length ? 1 : 0);
+        const rows: string[][] = [];
+        while (i + 1 < lines.length && lines[i + 1].trim() && lines[i + 1].includes('|')) {
+          const nextLine = lines[++i];
+          endOffset += nextLine.length + (i + 1 < lines.length ? 1 : 0);
+          const cells = tableCells(nextLine);
+          rows.push(header.map((_, column) => cells[column] || ''));
+        }
+        blocks.push({ type: 'table', header, rows });
+        offset = endOffset;
+        continue;
+      }
+    }
+    const heading = trimmed.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?$/);
+    const bullet = trimmed.match(/^[-*•+]\s+(.*)$/);
+    const ordered = trimmed.match(/^(\d+)[.)]\s+(.*)$/);
+    const isRule = /^(?:---+|___+|\*\*\*+)\s*$/.test(trimmed);
+    if (isRule || (!bullet && !ordered && !/^[ \t]/.test(line))) listIndents = [];
+    if (heading) {
+      flush();
+      const level = heading[1].length;
+      blocks.push(level <= 3 ? { type: `h${level}` as 'h1' | 'h2' | 'h3', text: heading[2] } : { type: 'h3', text: heading[2], level: level as 4 | 5 | 6 });
+    }
+    else if (isRule) { flush(); blocks.push({ type: 'rule' }); }
+    else if (bullet || ordered) {
+      flush();
+      const depth = listDepth(line);
+      const task = (bullet ? bullet[1] : ordered ? ordered[2] : '').match(/^\[([ xX])\]\s+(.*)$/);
+      const extra = { ...(depth ? { depth } : {}), ...(task ? { checked: task[1] !== ' ' } : {}) };
+      if (bullet) blocks.push({ type: 'bullet', text: task ? task[2] : bullet[1], ...extra });
+      else if (ordered) blocks.push({ type: 'ordered', ordinal: ordered[1], text: task ? task[2] : ordered[2], ...extra });
+    }
+    else if (trimmed.startsWith('>')) { flush(); blocks.push({ type: 'quote', text: trimmed.replace(/^>\s?/, '') }); }
+    else paragraph.push(line.trim());
+    offset = lineEnd;
+  }
+  flush();
+  return {
+    blocks,
+    prefix: safeEnd > 0 ? normalized.slice(0, safeEnd) : '',
+    prefixBlocks: safeBlockCount > 0 ? blocks.slice(0, safeBlockCount) : [],
+  };
+}
+
+/**
+ * Parses `raw` into Markdown blocks, reusing the stable prefix from `previous`
+ * when `raw` extends it monotonically. Produces output identical to
+ * `parseMarkdownBlocks(raw)`.
+ */
+export function parseMarkdownBlocksIncremental(
+  raw: string,
+  previous?: IncrementalMarkdownState,
+): IncrementalMarkdownState {
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  if (previous && normalized === previous.raw) return previous;
+  if (previous && previous.prefix.length > 0 && normalized.startsWith(previous.prefix)) {
+    const tail = normalized.slice(previous.prefix.length);
+    const parsedTail = parseWithSafePrefix(tail);
+    const blocks = [...previous.prefixBlocks, ...parsedTail.blocks];
+    return {
+      prefix: parsedTail.prefix ? previous.prefix + parsedTail.prefix : previous.prefix,
+      prefixBlocks: parsedTail.prefixBlocks.length ? [...previous.prefixBlocks, ...parsedTail.prefixBlocks] : previous.prefixBlocks,
+      raw: normalized,
+      blocks,
+    };
+  }
+  const parsed = parseWithSafePrefix(normalized);
+  return {
+    prefix: parsed.prefix,
+    prefixBlocks: parsed.prefixBlocks,
+    raw: normalized,
+    blocks: parsed.blocks,
+  };
 }

@@ -1488,6 +1488,7 @@ export function classifyV2ConversationEvent(
       case 'tool':
         return { ...semantic, kind: 'system', title: '工具调用' };
       case 'approval':
+        if (payload.autoApproved === true) return null;
         return {
           ...semantic,
           kind: 'system',
@@ -1587,6 +1588,7 @@ export function classifyV2ConversationEvent(
     return null;
   }
   if (type === 'permission.requested') {
+    if (payload.autoApproved === true) return null;
     const plan = planReviewText(payload.kind, payload.details);
     if (plan) {
       return {
@@ -1609,6 +1611,7 @@ export function classifyV2ConversationEvent(
     };
   }
   if (type.startsWith('mcp.') || type === 'skill.injected' || type.startsWith('permission.') || type === 'turn.failed') {
+    if (type.startsWith('permission.') && payload.autoApproved === true) return null;
     return {
       id: eventId,
       kind: 'system',

@@ -165,6 +165,20 @@ test('a prompt asked from an agent tool call outlives its turn until resolved', 
   assert.deepEqual(resolved.state.pendingPermissions, []);
 });
 
+test('auto-approved permission events never open pending requests or alter waiting status', () => {
+  const autoReq = apply(empty(), event(1, 'turn.started', { turnId: 't' }),
+    event(2, 'permission.requested', { turnId: 't', permissionId: 'auto-1', autoApproved: true, title: 'Allow ACP tool call?' }));
+  assert.deepEqual(autoReq.state.pendingPermissions, []);
+  assert.equal(autoReq.state.status, 'running');
+  assert.equal(autoReq.state.timeline.length, 0);
+
+  const withReal = apply(autoReq.state,
+    event(3, 'permission.requested', { turnId: 't', permissionId: 'real-1', title: 'Run command?' }),
+    event(4, 'permission.resolved', { turnId: 't', permissionId: 'auto-2', autoApproved: true, outcome: 'allow_once' }));
+  assert.deepEqual(withReal.state.pendingPermissions.map(p => p.id), ['real-1']);
+  assert.equal(withReal.state.status, 'waitingPermission');
+});
+
 function usage(sequence, turnId, cumulative, last = cumulative) {
   return event(sequence, 'usage.updated', { provider: 'codex', turnId, usage: { cumulative, last }, contextWindow: 100 });
 }

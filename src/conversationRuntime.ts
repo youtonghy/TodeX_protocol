@@ -726,16 +726,18 @@ function projectEvent(state: ConversationRuntime, event: ConversationEvent, time
     timeline.set(next);
     if (next.supersedes?.length) timeline.dropSuperseded();
   }
+  const autoApproved = payload.autoApproved === true;
   // An envelope whose content failed authentication (`detailCorrupt`) is
-  // not trusted to ask for anything.
-  if ((type === 'permission.requested' || type === 'tool.awaitingApproval') && payload.detailCorrupt !== true) {
+  // not trusted to ask for anything, and client-side auto-approvals never
+  // wait on the user.
+  if ((type === 'permission.requested' || type === 'tool.awaitingApproval') && payload.detailCorrupt !== true && !autoApproved) {
     const id = string(payload.permissionId ?? payload.requestId);
     const scope = permissionScope(payload);
     if (id) state.pendingPermissions = [...state.pendingPermissions.filter(item => item.id !== id),
       { id, turnId, scope, ...(scopedRuntimeId ? { runtimeId: scopedRuntimeId } : {}), event, payload }];
     if (id && scope !== 'session' && (!explicitTurnId || explicitTurnId === state.activeTurnId)) state.status = 'waitingPermission';
   }
-  if (type === 'permission.resolved') {
+  if (type === 'permission.resolved' && !autoApproved) {
     const id = string(payload.permissionId ?? payload.requestId);
     state.pendingPermissions = state.pendingPermissions.filter(item => item.id !== id);
     if (!state.pendingPermissions.some(item => item.scope !== 'session') && state.status === 'waitingPermission') state.status = state.activeTurnId ? 'running' : 'idle';

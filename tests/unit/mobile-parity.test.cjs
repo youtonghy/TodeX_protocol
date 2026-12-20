@@ -743,6 +743,11 @@ test('a plan review stands on its own row with the plan text', () => {
   const tool = review({ kind: 'tool', details: { tool_name: 'Bash', input: { command: 'ls' } } });
   assert.equal(tool.plan, undefined);
   assert.equal(parity.isStepProgressEntry(tool), true);
+  assert.equal(review({ kind: 'tool', autoApproved: true, title: 'Allow ACP tool call?' }), null);
+  assert.equal(parity.classifyV2ConversationEvent(event({
+    eventId: 'evt-auto-resolved', type: 'permission.resolved',
+    payload: { turnId: 't', permissionId: 'perm-auto', outcome: 'allow_once', autoApproved: true },
+  })), null);
 
   const step = (id) => ({ id, kind: 'system', title: '工具调用', subtitle: '', raw: '', at: 0, category: 'tool', turnId: 't' });
   const items = parity.buildConversationRenderItems([step('a'), current, step('b')]);

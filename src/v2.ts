@@ -81,12 +81,13 @@ export function parseConversationListUpdate(value: unknown): ConversationListUpd
 export type PermissionMode = 'ask' | 'accept-edits' | 'auto' | 'full-access';
 export type WorkMode = 'plan' | 'implement';
 
-/** Optional `afterPlan` of a Claude Code plan-mode prompt (`conversation.prompt`,
+/** Optional `afterPlan` of a Claude Code or Pi plan-mode prompt (`conversation.prompt`,
  * `POST …/prompt`, `conversation.queue.add`): once the user approves the plan,
  * the backend switches the conversation to implement with this model, effort
  * and permission mode and emits a `provider.event` `plan_handoff`. Backends
- * reject it unless the provider is `claude-code` and `workMode` is `plan`;
- * older backends ignore it. */
+ * reject it unless the provider is `claude-code` or `pi` and `workMode` is
+ * `plan`; backends whose Pi lacks `permissionConfig.supportsPlan` reject it
+ * for Pi, and older backends ignore it. */
 export type PromptAfterPlan = {
   model: string;
   reasoningEffort?: string | null;

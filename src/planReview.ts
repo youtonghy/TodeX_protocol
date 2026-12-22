@@ -1,6 +1,7 @@
 import { isObject } from './primitives';
 
-/** Claude Code's tool for leaving Plan mode with a plan to approve. */
+/** The tool that hands in a plan for approval: Claude Code's own, and the one
+ * TodeX gives Pi in Plan mode. */
 export const EXIT_PLAN_MODE_TOOL = 'ExitPlanMode';
 
 /**
@@ -8,7 +9,7 @@ export const EXIT_PLAN_MODE_TOOL = 'ExitPlanMode';
  * and `details`; undefined when the request is not a plan review.
  *
  * Plan reviews arrive as `kind: "plan"` with the plan text at `details.plan`
- * (Claude Code, Grok Build). Older backends sent Claude's `ExitPlanMode` as a
+ * (Claude Code, Pi, Grok Build). Older backends sent Claude's `ExitPlanMode` as a
  * plain tool approval, whose plan sits at `details.input.plan`.
  */
 export function planReviewText(kind: unknown, details: unknown): string | undefined {

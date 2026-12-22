@@ -753,7 +753,7 @@ export type ProviderTurnTrigger = 'background_task' | 'wakeup' | 'cron' | 'goal'
  * line; clients render their own localized text for each. */
 /** `context_lost`: a private conversation's agent process restarted, so its
  * earlier context (never stored on disk) could not be restored.
- * `plan_handoff`: Claude Code's plan was approved and the conversation
+ * `plan_handoff`: Claude Code's or Pi's plan was approved and the conversation
  * switched to implement with the prompt's `afterPlan` model (smart work mode).
  * `plan_reentered`: Claude Code entered Plan mode on its own during an
  * implement turn and switched to the prompt's `replan` model (smart work mode). */

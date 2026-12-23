@@ -1,5 +1,6 @@
 import { applyConversationRuntimeEvents, createConversationRuntime, prependConversationRuntimeEvents, type ConversationRuntime } from './conversationRuntime';
 import { isVisibleConversationEntry, type TimelineEntry } from './mobileParity';
+import { PROMPT_UPLOAD_MAX_BYTES } from './promptUploads';
 import { describeToolCall } from './toolPresentation';
 import type { ConversationReplay } from './v2';
 
@@ -10,6 +11,10 @@ type ReplayBefore = (conversationId: string, beforeSequence: number, limit: numb
 const EXPORT_PAGE_LIMIT = 1000;
 /** Upper bound on pages so a journal that never reports the end cannot loop forever. */
 const EXPORT_MAX_PAGES = 10_000;
+
+/** Byte budget for `@chat:` conversation exports uploaded via `PUT /v2/uploads`:
+ * aligned with the daemon's per-file upload limit so long conversations stay whole. */
+export const CHAT_REFERENCE_MAX_BYTES = PROMPT_UPLOAD_MAX_BYTES;
 
 export type ConversationTranscriptOptions = {
   title: string;

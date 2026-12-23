@@ -2,6 +2,11 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const path = require('node:path');
 const exporter = require(path.join(__dirname, '../../dist/unit/lib/conversationExport.js'));
+const promptUploads = require(path.join(__dirname, '../../dist/unit/lib/promptUploads.js'));
+
+test('CHAT_REFERENCE_MAX_BYTES matches PROMPT_UPLOAD_MAX_BYTES', () => {
+  assert.equal(exporter.CHAT_REFERENCE_MAX_BYTES, promptUploads.PROMPT_UPLOAD_MAX_BYTES);
+});
 
 function event(sequence, type, payload = {}, extra = {}) {
   return { schemaVersion: 2, eventId: `event-${sequence}`, conversationId: 'c', sequence,

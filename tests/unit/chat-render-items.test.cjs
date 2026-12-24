@@ -93,3 +93,13 @@ test('keeps turn identity when a step omits its turn id', () => {
   assert.deepEqual(ids(items[1]), ['unattributed', 'tool']);
   assert.equal(activeChatProcessId(items, 't'), items[1].id);
 });
+
+test('folds auto_review notices into the working trace without splitting consecutive steps', () => {
+  const warning = { ...entry('warn', 'system', 't'), providerNotice: 'provider_warning', providerNoticeWarningKind: 'config' };
+  const approved = { ...entry('review-1', 'system', 't'), providerNotice: 'auto_review', providerNoticeReviewStatus: 'approved' };
+  const denied = { ...entry('review-2', 'system', 't'), providerNotice: 'auto_review', providerNoticeReviewStatus: 'denied' };
+  const items = buildChatRenderItems([prompt('u', 't'), warning, step('toolA', 't'), approved, step('toolB', 't'), denied, step('toolC', 't')]);
+  assert.deepEqual(types(items), ['entry', 'entry', 'executionGroup']);
+  assert.equal(items[1].entry.id, 'warn');
+  assert.deepEqual(ids(items[2]), ['toolA', 'review-1', 'toolB', 'review-2', 'toolC']);
+});

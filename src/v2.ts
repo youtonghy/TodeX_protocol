@@ -2050,10 +2050,13 @@ export class V2ApiClient {
     agent: ManagedProviderAgent,
     id: string,
     name?: string,
+    options?: { overwrite?: boolean },
   ): Promise<AgentProviderBucket> {
+    const payload: Record<string, unknown> = { id, name };
+    if (options?.overwrite) payload.overwrite = true;
     return this.request(
       `/v2/agent-providers/${encodeURIComponent(agent)}/import-live`,
-      { method: 'POST', body: JSON.stringify({ id, name }) },
+      { method: 'POST', body: JSON.stringify(payload) },
     );
   }
 

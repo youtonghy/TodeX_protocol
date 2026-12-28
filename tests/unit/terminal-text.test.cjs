@@ -81,3 +81,51 @@ test('only old pasted images are cleaned up remotely', () => {
   assert.equal(isStaleTerminalImage('notes.png', now - TERMINAL_IMAGE_TTL_MS - 1, now), false);
   assert.equal(isStaleTerminalImage('paste-20261001-101010-1.png', undefined, now), false);
 });
+
+const {
+  stripTerminalSequences, formatTerminalReferenceMarkdown,
+} = require('../../dist/unit/lib/terminalText.js');
+
+test('stripTerminalSequences removes ANSI/OSC escapes and replays carriage returns and backspaces', () => {
+  assert.equal(
+    stripTerminalSequences('\x1b]0;zsh\x07\x1b[32mPASS\x1b[0m \x1b]133;D;0\x07tests\r\n'),
+    'PASS tests',
+  );
+  assert.equal(
+    stripTerminalSequences('Downloading 10%\rDownloading 100%\x1b[K\nDone\n\n'),
+    'Downloading 100%\nDone',
+  );
+  assert.equal(
+    stripTerminalSequences('long progress line\rshort\x1b[K\nabc\b\bXY'),
+    'short\naXY',
+  );
+  assert.equal(stripTerminalSequences(''), '');
+});
+
+test('formatTerminalReferenceMarkdown renders metadata, dynamic fences, and enforces maxBytes by keeping tail', () => {
+  const md = formatTerminalReferenceMarkdown('line 1\n```js\nconsole.log(1)\n```\n\n', {
+    title: '终端 1',
+    cwd: '/repo/app',
+    shell: '/bin/zsh',
+    status: 'running',
+    capturedAt: '2026-12-28T06:50:00.000Z',
+  });
+  assert.match(md, /^# 终端 1\n\n- Source: Terminal\n- Working directory: `\/repo\/app`\n- Shell: `\/bin\/zsh`\n- Status: running\n- Captured at: 2026-12-28T06:50:00\.000Z\n\n````text\nline 1\n```js\nconsole\.log\(1\)\n```\n````\n$/);
+
+  const sshMd = formatTerminalReferenceMarkdown('uptime\n', {
+    title: 'ssh prod',
+    sshHost: 'prod',
+    status: 'exited',
+    exitCode: 1,
+  });
+  assert.ok(sshMd.includes('- SSH host: `prod`'));
+  assert.ok(!sshMd.includes('Working directory'));
+  assert.ok(sshMd.includes('- Status: exited (exit code 1)'));
+
+  const longOutput = Array.from({ length: 50 }, (_, index) => `line-${String(index).padStart(2, '0')}: payload`).join('\n');
+  const capped = formatTerminalReferenceMarkdown(longOutput, { title: 'Terminal 1', maxBytes: 220 });
+  assert.ok(Buffer.byteLength(capped, 'utf8') <= 220);
+  assert.ok(capped.includes('> Earlier terminal output omitted.'));
+  assert.ok(capped.includes('line-49: payload'));
+  assert.ok(!capped.includes('line-00: payload'));
+});

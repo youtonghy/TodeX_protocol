@@ -13,14 +13,18 @@ import { sshHostEndpoint, type SshHost } from './ssh';
 export const REFERENCE_TYPES = ['file', 'folder', 'chat', 'skill', 'mcp', 'ssh', 'app', 'agent'] as const;
 export type ReferenceType = (typeof REFERENCE_TYPES)[number];
 
+/** Reference types in clients with a sidebar Workbench (desktop & web). */
+export const WORKBENCH_REFERENCE_TYPES = ['file', 'folder', 'chat', 'terminal', 'skill', 'mcp', 'ssh', 'app', 'agent'] as const;
+export type WorkbenchReferenceType = (typeof WORKBENCH_REFERENCE_TYPES)[number];
+
 export const REFERENCE_SUGGESTION_LIMIT = 8;
 /** Entries requested when only one kind is shown; the backend has no kind filter. */
 export const TYPED_ENTRY_FETCH_LIMIT = 100;
 
-export type ReferenceMenuState =
+export type ReferenceMenuState<T extends string = ReferenceType> =
   /** No type chosen yet: only the type rows, narrowed by the prefix. */
   | { stage: 'type'; prefix: string }
-  | { stage: 'item'; type: ReferenceType; query: string };
+  | { stage: 'item'; type: T; query: string };
 
 export type WorkspaceEntryLike = { name: string; path: string; kind: 'directory' | 'file' };
 
@@ -30,6 +34,21 @@ export type ReferenceConversationLike = {
   title: string;
   archived?: boolean;
   preview?: string;
+};
+
+/** A sidebar terminal tab that `@terminal:` can snapshot as a Markdown file. */
+export type TerminalReferenceLike = {
+  terminalId: string;
+  /** Tab label shown in the Workbench (e.g. `Terminal 1`, `prod`). */
+  title: string;
+  /** Live shell or program title (OSC 0/2), when set. */
+  shellTitle?: string;
+  /** SSH host alias for an SSH terminal tab. */
+  sshHost?: string;
+  /** Working directory (live OSC 7 or initial cwd). */
+  cwd?: string;
+  /** Human-readable lifecycle label (e.g. `Running`, `Exited`). */
+  statusLabel?: string;
 };
 
 export type ReferenceSuggestion = {
@@ -44,23 +63,35 @@ export type ReferenceSuggestion = {
     | { kind: 'capability'; item: CapabilitySuggestion };
 };
 
-const isReferenceType = (value: string): value is ReferenceType =>
-  (REFERENCE_TYPES as readonly string[]).includes(value);
+export type TerminalReferenceSuggestion = {
+  id: string;
+  label: string;
+  description: string;
+  action: { kind: 'terminal'; terminalId: string; title: string };
+};
+
+export type WorkbenchReferenceSuggestion = ReferenceSuggestion | TerminalReferenceSuggestion;
 
 /** Unknown prefixes (`@foo:bar`, `@C:/x`) stay in the type stage and match no type. */
-export function referenceMenuState(query: string): ReferenceMenuState {
+export function referenceMenuState<T extends string = ReferenceType>(
+  query: string,
+  types: readonly T[] = REFERENCE_TYPES as unknown as readonly T[],
+): ReferenceMenuState<T> {
   const colon = query.indexOf(':');
   const type = colon > 0 ? query.slice(0, colon).toLowerCase() : '';
-  if (isReferenceType(type)) return { stage: 'item', type, query: query.slice(colon + 1) };
+  if ((types as readonly string[]).includes(type)) {
+    return { stage: 'item', type: type as T, query: query.slice(colon + 1) };
+  }
   return { stage: 'type', prefix: query };
 }
 
-export function buildReferenceTypeSuggestions(
+export function buildReferenceTypeSuggestions<T extends string = ReferenceType>(
   prefix: string,
-  describe: (type: ReferenceType) => string,
+  describe: (type: T) => string,
+  types: readonly T[] = REFERENCE_TYPES as unknown as readonly T[],
 ): ReferenceSuggestion[] {
   const lowered = prefix.toLowerCase();
-  return REFERENCE_TYPES.filter((type) => type.startsWith(lowered)).map((type) => ({
+  return types.filter((type) => type.startsWith(lowered)).map((type) => ({
     id: `type:${type}`,
     label: `@${type}:`,
     description: describe(type),
@@ -208,4 +239,40 @@ export function buildCapabilityReferenceSuggestions(
     .filter((item) => item.kind === kind)
     .slice(0, REFERENCE_SUGGESTION_LIMIT)
     .map((item) => ({ id: item.id, label: item.name, description: item.description, action: { kind: 'capability', item } }));
+}
+
+/** `@terminal:` lists open terminal tabs in the current sidebar Workbench.
+ * Every matching tab is listed (the menu scrolls) so no open tab is hidden;
+ * picking one snapshots its current output as a Markdown file attachment. */
+export function buildTerminalReferenceSuggestions(
+  query: string,
+  terminals: readonly TerminalReferenceLike[],
+): TerminalReferenceSuggestion[] {
+  const needle = query.toLowerCase();
+  return terminals
+    .filter((item) => {
+      if (!needle) return true;
+      const haystack = [item.title, item.shellTitle, item.sshHost, item.cwd]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(needle) || haystack.replace(/\s+/g, '').includes(needle);
+    })
+    .map((item) => {
+      const baseTitle = item.sshHost ? `ssh ${item.sshHost}` : item.title;
+      const shellTitle = item.shellTitle?.trim();
+      const label = shellTitle && shellTitle !== baseTitle ? `${baseTitle} · ${shellTitle}` : baseTitle;
+      const detail = item.sshHost ? '' : (item.cwd?.trim() ?? '');
+      const description = [item.statusLabel?.trim(), detail].filter(Boolean).join(' · ');
+      return {
+        id: `terminal:${item.terminalId}`,
+        label,
+        description,
+        action: {
+          kind: 'terminal' as const,
+          terminalId: item.terminalId,
+          title: item.sshHost ? `ssh-${item.sshHost}` : item.title,
+        },
+      };
+    });
 }

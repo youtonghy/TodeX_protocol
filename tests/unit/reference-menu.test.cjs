@@ -122,3 +122,50 @@ test('custom agent mentions name the agent_run arguments and read back', () => {
   assert.equal(menu.isMentionableModel('opus[1m]'), true);
   assert.equal(menu.isMentionableModel('a"b'), false);
 });
+
+test('workbench reference types include terminal while keeping default REFERENCE_TYPES intact', () => {
+  const describe = (type) => `d-${type}`;
+  assert.equal(menu.REFERENCE_TYPES.includes('terminal'), false);
+  assert.deepEqual(
+    menu.buildReferenceTypeSuggestions('', describe, menu.WORKBENCH_REFERENCE_TYPES).map((item) => item.label),
+    ['@file:', '@folder:', '@chat:', '@terminal:', '@skill:', '@mcp:', '@ssh:', '@app:', '@agent:'],
+  );
+  assert.deepEqual(menu.referenceMenuState('terminal:build'), { stage: 'type', prefix: 'terminal:build' });
+  assert.deepEqual(menu.referenceMenuState('Terminal:build', menu.WORKBENCH_REFERENCE_TYPES), {
+    stage: 'item',
+    type: 'terminal',
+    query: 'build',
+  });
+});
+
+test('terminal suggestions list open sidebar terminals and match title, shell title, ssh host or cwd', () => {
+  const terminals = [
+    { terminalId: 'term_1', title: '终端 1', shellTitle: 'pnpm dev', cwd: '/repo/web', statusLabel: '运行中' },
+    { terminalId: 'term_2', title: 'Terminal 2', cwd: '/repo/api', statusLabel: '已退出' },
+    { terminalId: 'term_3', title: 'prod-box', sshHost: 'prod-box', shellTitle: 'htop', statusLabel: '运行中' },
+  ];
+  assert.deepEqual(menu.buildTerminalReferenceSuggestions('', terminals), [
+    {
+      id: 'terminal:term_1',
+      label: '终端 1 · pnpm dev',
+      description: '运行中 · /repo/web',
+      action: { kind: 'terminal', terminalId: 'term_1', title: '终端 1' },
+    },
+    {
+      id: 'terminal:term_2',
+      label: 'Terminal 2',
+      description: '已退出 · /repo/api',
+      action: { kind: 'terminal', terminalId: 'term_2', title: 'Terminal 2' },
+    },
+    {
+      id: 'terminal:term_3',
+      label: 'ssh prod-box · htop',
+      description: '运行中',
+      action: { kind: 'terminal', terminalId: 'term_3', title: 'ssh-prod-box' },
+    },
+  ]);
+  assert.deepEqual(menu.buildTerminalReferenceSuggestions('pnpmdev', terminals).map((item) => item.id), ['terminal:term_1']);
+  assert.deepEqual(menu.buildTerminalReferenceSuggestions('/repo/api', terminals).map((item) => item.id), ['terminal:term_2']);
+  assert.deepEqual(menu.buildTerminalReferenceSuggestions('prod', terminals).map((item) => item.id), ['terminal:term_3']);
+  assert.deepEqual(menu.buildTerminalReferenceSuggestions('missing', terminals), []);
+});

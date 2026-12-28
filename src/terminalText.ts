@@ -1,3 +1,5 @@
+import { PROMPT_UPLOAD_MAX_BYTES } from './promptUploads';
+
 /**
  * Terminal text helpers shared by the desktop and web terminal views: paste
  * safety, the OSC sequences shell integration and programs send, and file
@@ -197,4 +199,138 @@ export function isStaleTerminalImage(name: string, modifiedAtMs: number | undefi
   return /^paste-\d{8}-\d{6}-\d+\.(png|jpg|gif|webp)$/.test(name)
     && modifiedAtMs !== undefined
     && now - modifiedAtMs > TERMINAL_IMAGE_TTL_MS;
+}
+
+/** Byte budget for `@terminal:` snapshots uploaded via `PUT /v2/uploads`. */
+export const TERMINAL_REFERENCE_MAX_BYTES = PROMPT_UPLOAD_MAX_BYTES;
+
+/** Private-use marker for CSI Erase-in-Line (`ESC[K` / `ESC[0K`) while
+ * simulating `\r` overwrites on raw PTY streams. */
+const ERASE_TO_EOL_MARKER = '\uE000';
+
+// eslint-disable-next-line no-control-regex
+const TERMINAL_ESCAPE_SEQUENCES = new RegExp([
+  '\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)',
+  '\\x9d[^\\x9c]*\\x9c',
+  '\\x1b[PX^_][^\\x1b]*\\x1b\\\\',
+  '\\x1b\\[[0-?]*[ -/]*[@-~]',
+  '\\x9b[0-?]*[ -/]*[@-~]',
+  '\\x1b[ -/]+[@-~]',
+  '\\x1b[@-Z\\\\-_]',
+].join('|'), 'g');
+
+/** Converts a raw PTY byte stream into plain readable text when no live xterm
+ * buffer is available: strips OSC/CSI/ESC sequences and replays `\r`, `\b`,
+ * and erase-to-end-of-line (`ESC[K`) within each line. */
+export function stripTerminalSequences(raw: string): string {
+  if (!raw) return '';
+  const marked = raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b\[0?K/g, ERASE_TO_EOL_MARKER)
+    .replace(TERMINAL_ESCAPE_SEQUENCES, '')
+    .replace(/\r\n/g, '\n');
+  const lines = marked.split('\n').map((line) => {
+    const chars: string[] = [];
+    let cursor = 0;
+    for (const ch of line) {
+      if (ch === '\r') {
+        cursor = 0;
+      } else if (ch === '\b') {
+        cursor = Math.max(0, cursor - 1);
+      } else if (ch === ERASE_TO_EOL_MARKER) {
+        if (cursor < chars.length) chars.length = cursor;
+      } else {
+        const code = ch.charCodeAt(0);
+        if (ch !== '\t' && (code < 0x20 || (code >= 0x7f && code <= 0x9f))) continue;
+        while (chars.length < cursor) chars.push(' ');
+        chars[cursor] = ch;
+        cursor += 1;
+      }
+    }
+    return chars.join('').replace(/[ \t]+$/, '');
+  });
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  return lines.join('\n');
+}
+
+export type TerminalReferenceMarkdownOptions = {
+  title: string;
+  cwd?: string;
+  sshHost?: string;
+  shell?: string;
+  status?: string;
+  exitCode?: number | null;
+  capturedAt?: Date | string;
+  maxBytes?: number;
+};
+
+const terminalEncoder = new TextEncoder();
+const terminalDecoder = new TextDecoder();
+const utf8Bytes = (text: string) => terminalEncoder.encode(text).length;
+
+/** A fenced code block whose fence outruns any backtick run in `text`. */
+function terminalFence(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+function terminalTailWithinBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  const bytes = terminalEncoder.encode(text);
+  if (bytes.length <= maxBytes) return text;
+  // Advance past any UTF-8 continuation bytes so decoding starts on a boundary.
+  let start = bytes.length - maxBytes;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start += 1;
+  const sliced = terminalDecoder.decode(bytes.subarray(start));
+  // Prefer starting on a full line when another newline follows.
+  const newline = sliced.indexOf('\n');
+  if (newline >= 0 && newline < sliced.length - 1) return sliced.slice(newline + 1);
+  return sliced;
+}
+
+/** Formats a sidebar terminal snapshot as Markdown with metadata and a
+ * dynamically fenced code block. If the result exceeds `maxBytes`, keeps the
+ * newest tail and notes that earlier output was omitted. */
+export function formatTerminalReferenceMarkdown(
+  content: string,
+  options: TerminalReferenceMarkdownOptions,
+): string {
+  const normalized = content
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/, ''));
+  while (normalized.length > 0 && normalized[normalized.length - 1] === '') normalized.pop();
+  const body = normalized.join('\n');
+
+  const title = options.title.trim() || 'Terminal';
+  const meta: string[] = ['- Source: Terminal'];
+  if (options.sshHost?.trim()) {
+    meta.push(`- SSH host: \`${options.sshHost.trim()}\``);
+  } else if (options.cwd?.trim()) {
+    meta.push(`- Working directory: \`${options.cwd.trim()}\``);
+  }
+  if (options.shell?.trim()) meta.push(`- Shell: \`${options.shell.trim()}\``);
+  if (options.status?.trim()) {
+    const code = typeof options.exitCode === 'number' ? ` (exit code ${options.exitCode})` : '';
+    meta.push(`- Status: ${options.status.trim()}${code}`);
+  }
+  if (options.capturedAt) {
+    const stamp = options.capturedAt instanceof Date ? options.capturedAt.toISOString() : options.capturedAt.trim();
+    if (stamp) meta.push(`- Captured at: ${stamp}`);
+  }
+  const header = `# ${title}\n\n${meta.join('\n')}\n\n`;
+  const render = (text: string, omitted: boolean) => {
+    const fence = terminalFence(text);
+    const note = omitted ? '> Earlier terminal output omitted.\n\n' : '';
+    return `${header}${note}${fence}text\n${text}\n${fence}\n`;
+  };
+
+  const full = render(body, false);
+  const maxBytes = options.maxBytes ?? TERMINAL_REFERENCE_MAX_BYTES;
+  if (!maxBytes || utf8Bytes(full) <= maxBytes) return full;
+
+  const fence = terminalFence(body);
+  const overhead = utf8Bytes(render('', true).replace(/`{3,}/g, fence));
+  const tail = terminalTailWithinBytes(body, Math.max(0, maxBytes - overhead));
+  return render(tail, true);
 }

@@ -801,11 +801,15 @@ export type ProviderModelDescriptor = {
   imageInput?: boolean;
   /** Model family (e.g. "opus", "sonnet") used to group versions under one menu entry. */
   family?: string;
+  /** True when the user explicitly configured this model (pinned above collapsible catalog models). */
+  pinned?: boolean;
 };
 
 export type ProviderModelsResponse = {
   provider: ProviderKind;
   models: ProviderModelDescriptor[];
+  /** True when additional catalog models can be loaded on demand with `includeMore=true`. */
+  hasMoreModels?: boolean;
   source: string;
   fetchedAt: string;
 };
@@ -1976,8 +1980,13 @@ export class V2ApiClient {
     return this.request(`/v2/providers/upgrades/${encodeURIComponent(operationId)}`);
   }
 
-  async listProviderModels(provider: ProviderKind, workspace: string): Promise<ProviderModelsResponse> {
+  async listProviderModels(
+    provider: ProviderKind,
+    workspace: string,
+    options?: { includeMore?: boolean },
+  ): Promise<ProviderModelsResponse> {
     const query = new URLSearchParams({ provider, workspace });
+    if (options?.includeMore) query.set('includeMore', 'true');
     return this.request(`/v2/providers/models?${query}`);
   }
 

@@ -15,6 +15,7 @@ import type {
   RemoteEntriesResponse,
   RemoteFile,
   SshConnectionSettings,
+  SshForgetHostKeyResult,
   SshForward,
   SshForwardInput,
   SshHost,
@@ -2653,6 +2654,11 @@ export class V2ApiClient {
   /** Closes the shared OpenSSH master connection for the host. */
   async disconnectSshHost(alias: string): Promise<{ disconnected: boolean }> {
     return this.request(`/v2/ssh/hosts/${encodeURIComponent(alias)}/disconnect`, { method: 'POST' });
+  }
+
+  /** Removes recorded `known_hosts` entries for the host and closes any shared master. */
+  async forgetSshHostKey(alias: string): Promise<SshForgetHostKeyResult> {
+    return this.request(`/v2/ssh/hosts/${encodeURIComponent(alias)}/forget-host-key`, { method: 'POST' });
   }
 
   /** Answers an agent's `ssh.login.requested`: a password logs in (a shared

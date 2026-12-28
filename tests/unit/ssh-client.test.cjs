@@ -36,6 +36,7 @@ test('SSH host routes use the contract paths, methods and bodies', async () => {
   await api.setSshHostAgentAccess('prod web', true);
   await api.testSshHost('prod web');
   await api.disconnectSshHost('prod web');
+  await api.forgetSshHostKey('prod web');
   assert.deepEqual(calls.map((call) => `${call.method} ${call.url.pathname}`), [
     'GET /v2/ssh/hosts',
     'POST /v2/ssh/hosts',
@@ -45,6 +46,7 @@ test('SSH host routes use the contract paths, methods and bodies', async () => {
     'PUT /v2/ssh/hosts/prod%20web/agent-access',
     'POST /v2/ssh/hosts/prod%20web/test',
     'POST /v2/ssh/hosts/prod%20web/disconnect',
+    'POST /v2/ssh/hosts/prod%20web/forget-host-key',
   ]);
   assert.deepEqual(calls[1].body, host);
   assert.deepEqual(calls[2].body, { text: 'Host a\n  HostName a.example' });

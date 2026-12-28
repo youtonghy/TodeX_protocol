@@ -252,6 +252,12 @@ export type SshTestResult = {
   detail?: string;
 };
 
+export type SshForgetHostKeyResult = {
+  removed: boolean;
+  removedCount: number;
+  targets: string[];
+};
+
 export type SshKeyAlgorithm = 'ed25519' | 'rsa' | 'ecdsa';
 
 export const SSH_KEY_ALGORITHMS: readonly SshKeyAlgorithm[] = ['ed25519', 'rsa', 'ecdsa'];

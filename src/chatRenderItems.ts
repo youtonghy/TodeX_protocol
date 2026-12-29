@@ -132,6 +132,13 @@ export function buildChatRenderItems(entries: readonly TimelineEntry[]): ChatRen
   return items;
 }
 
+/** Whether a chat row renders visible assistant text (final reply or non-empty
+ * progress narration, such as Codex's `commentary` messages). */
+function isAssistantMessageEntry(entry: TimelineEntry): boolean {
+  return entry.kind === 'incoming'
+    || (entry.category === 'assistant_progress' && Boolean(entry.subtitle.trim()));
+}
+
 /** The execution group that is still live for the running turn. A group the
  * agent has already replied after is finished — its tools may still run in
  * the background, but the live status belongs below the newest reply. */
@@ -154,7 +161,7 @@ export function activeChatProcessId(items: readonly ChatRenderItem[], activeTurn
   if (user && group.userMessageId !== user.id && user.turnId !== group.turnId) return '';
   for (let index = groupIndex + 1; index < items.length; index += 1) {
     const item = items[index];
-    if (item.type === 'entry' && item.entry.kind === 'incoming') return '';
+    if (item.type === 'entry' && isAssistantMessageEntry(item.entry)) return '';
   }
   return group.id;
 }

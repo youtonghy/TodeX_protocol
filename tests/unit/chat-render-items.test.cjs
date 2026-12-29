@@ -73,6 +73,19 @@ test('a group stops being live once the agent replies after it', () => {
   assert.equal(activeChatProcessId(live, 't'), live[3].id);
 });
 
+test('a group stops being live once visible assistant progress narration appears after it', () => {
+  const afterProgress = buildChatRenderItems([prompt('u', 't'), step('one', 't'), step('commentary', 't', 'assistant_progress')]);
+  assert.equal(activeChatProcessId(afterProgress, 't'), '');
+  const blankProgress = buildChatRenderItems([
+    prompt('u', 't'),
+    step('one', 't'),
+    { ...step('blank', 't', 'assistant_progress'), subtitle: '   ' },
+  ]);
+  assert.equal(activeChatProcessId(blankProgress, 't'), blankProgress[1].id);
+  const nextGroup = buildChatRenderItems([prompt('u', 't'), step('one', 't'), step('commentary', 't', 'assistant_progress'), step('two', 't')]);
+  assert.equal(activeChatProcessId(nextGroup, 't'), nextGroup[3].id);
+});
+
 test('keeps orphan steps when history has no prompt', () => {
   const items = buildChatRenderItems([step('tool', 'old'), step('approval', 'old', 'approval'), prompt('new', 'new')]);
   assert.deepEqual(ids(items[0]), ['tool', 'approval']);

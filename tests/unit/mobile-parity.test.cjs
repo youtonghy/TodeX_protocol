@@ -811,3 +811,11 @@ test('a rollback is one quiet notice outside the checkpoint turn; a new checkpoi
     type: 'checkpoint.created', payload: { turnId: 'turn_1', checkpointId: 'turn_1', skippedCount: 0 },
   }), 'workspace-1'), null);
 });
+
+test('progressGroupLabel falls back to working once all tools in an active group completed', () => {
+  const tool = (id, phase) => ({ id, kind: 'system', title: '工具调用', subtitle: '', raw: '', at: 0, category: 'tool', phase });
+  assert.equal(parity.progressGroupLabel([tool('a', 'started')], true), '正在执行');
+  assert.equal(parity.progressGroupLabel([tool('a', 'completed')], true), '正在工作');
+  assert.equal(parity.progressGroupLabel([tool('a', 'started'), tool('b', 'completed')], true), '正在执行');
+  assert.equal(parity.progressGroupLabel([tool('a', 'completed')], false), '工作过程');
+});

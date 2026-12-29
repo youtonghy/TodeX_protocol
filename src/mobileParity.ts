@@ -1692,9 +1692,18 @@ export function progressGroupLabel(
 ): string {
   if (pendingCount > 0) return '等待批准';
   if (!active) return '工作过程';
-  const latestCategory = entries[entries.length - 1]?.category;
+  const latest = entries[entries.length - 1];
+  const latestCategory = latest?.category;
   if (latestCategory === 'reasoning') return '正在思考';
-  if (latestCategory === 'tool' || latestCategory === 'approval') return '正在执行';
+  if (latestCategory === 'approval') return '正在执行';
+  if (latestCategory === 'tool') {
+    if (latest.phase !== 'completed') return '正在执行';
+    for (let index = entries.length - 2; index >= 0; index -= 1) {
+      const candidate = entries[index];
+      if (candidate.category === 'tool' && candidate.phase !== 'completed') return '正在执行';
+    }
+    return '正在工作';
+  }
   return '正在工作';
 }
 

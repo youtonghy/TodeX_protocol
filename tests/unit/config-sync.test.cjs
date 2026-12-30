@@ -644,3 +644,117 @@ test('SYNC-04: collectConfigSync fetches MCP and skills with bounded concurrency
   const sshItem = merged.items.find(i => i.key === 'settings:sshSettings');
   assert.equal(sshItem.payload.value.serverAliveInterval, 45);
 });
+
+test('SYNC-04: item read failure preserves sibling items, keeps concurrency <= 4 across providers, retries shared skill on next provider, blocks unreadable target items from becoming new, and preserves baseline', async () => {
+  let active = 0;
+  let peak = 0;
+  const source = fakeBackend({
+    mcp: {
+      codex: { a: { command: 'a' }, b: { command: 'b' }, c: { command: 'c' } },
+      'claude-code': { d: { command: 'd' }, e: { command: 'e' } },
+    },
+    skills: {
+      'shared-user:shared-1': {
+        provider: 'codex',
+        name: 'shared-1',
+        source: 'shared-user',
+        files: [{ path: 'SKILL.md', contentBase64: b64('# shared'), executable: false }],
+      },
+      'provider-user:p1': {
+        provider: 'codex',
+        name: 'p1',
+        source: 'provider-user',
+        files: [{ path: 'SKILL.md', contentBase64: b64('# p1'), executable: false }],
+      },
+    },
+  });
+
+  // Target has the exact same items, except codex MCP `b` fails and codex's
+  // read of shared-1 fails (while claude-code succeeds reading shared-1).
+  const target = fakeBackend({
+    mcp: {
+      codex: { a: { command: 'a' }, b: { command: 'b-existing' }, c: { command: 'c' } },
+      'claude-code': { d: { command: 'd' }, e: { command: 'e' } },
+    },
+    skills: {
+      'shared-user:shared-1': {
+        provider: 'codex',
+        name: 'shared-1',
+        source: 'shared-user',
+        files: [{ path: 'SKILL.md', contentBase64: b64('# shared'), executable: false }],
+      },
+      'provider-user:p1': {
+        provider: 'codex',
+        name: 'p1',
+        source: 'provider-user',
+        files: [{ path: 'SKILL.md', contentBase64: b64('# p1'), executable: false }],
+      },
+    },
+  });
+
+  const origGetMcp = target.api.getMcpServerConfig;
+  target.api.getMcpServerConfig = async (provider, ws, resourceId) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise(r => setTimeout(r, resourceId.endsWith('-b') ? 5 : 15));
+    try {
+      if (provider === 'codex' && resourceId.endsWith('-b')) {
+        throw new Error('mcp b unreadable');
+      }
+      return await origGetMcp(provider, ws, resourceId);
+    } finally {
+      active -= 1;
+    }
+  };
+  const origGetBundle = target.api.getSkillBundle;
+  target.api.getSkillBundle = async (provider, ws, resourceId) => {
+    // claude-code runs before codex: fail shared-1 on claude-code so codex must retry & recover it.
+    if (provider === 'claude-code' && resourceId.includes('shared-1')) {
+      throw new Error('transient claude-code error on shared skill');
+    }
+    return origGetBundle(provider, ws, resourceId);
+  };
+
+  const [sourceSnap, targetSnap] = await Promise.all([
+    sync.collectConfigSync(source, ['mcp', 'skills']),
+    sync.collectConfigSync(target, ['mcp', 'skills']),
+  ]);
+
+  // Global concurrency stayed <= 4 even when `b` rejected early while siblings were running.
+  assert.ok(peak <= 4, `expected concurrency <= 4 across failure, got ${peak}`);
+  // Sibling MCP items `d`, `e`, `a`, `c` were preserved in provider+input order despite `b` failing.
+  assert.deepEqual(
+    targetSnap.items.filter(i => i.category === 'mcp').map(i => i.key),
+    ['mcp:claude-code:d', 'mcp:claude-code:e', 'mcp:codex:a', 'mcp:codex:c'],
+  );
+  // Shared skill failed on claude-code but recovered via codex and cleared its transient error.
+  assert.ok(targetSnap.items.some(i => i.key === 'skills:shared:shared-1'));
+  assert.equal(targetSnap.errors.some(e => e.itemKey === 'skills:shared:shared-1'), false);
+
+  // Plan must mark unreadable target MCP `b` as `blocked` (`targetUnreadable`), NOT `new` / selected!
+  const plan = sync.planConfigSync(sourceSnap, targetSnap, {});
+  const entryB = plan.find(e => e.key === 'mcp:codex:b');
+  assert.equal(entryB.status, 'blocked');
+  assert.equal(entryB.blocked?.code, 'targetUnreadable');
+  assert.equal(entryB.selected, false);
+  assert.equal(plan.find(e => e.key === 'mcp:codex:a').status, 'same');
+  assert.equal(plan.find(e => e.key === 'skills:shared:shared-1').status, 'same');
+
+  // Partial refresh with failure preserves prior snapshot for the unreadable item,
+  // still blocks it in the plan, and does NOT advance baseline.
+  const prevTargetSnap = await sync.collectConfigSync(source, ['mcp', 'skills']);
+  const merged = sync.mergeConfigSyncSnapshot(prevTargetSnap, targetSnap);
+  assert.ok(merged.items.some(i => i.key === 'mcp:codex:b'), 'prior snapshot for unreadable item preserved');
+  assert.ok(merged.errors.some(e => e.itemKey === 'mcp:codex:b'), 'read error retained');
+  const mergedPlan = sync.planConfigSync(sourceSnap, merged, {});
+  assert.equal(mergedPlan.find(e => e.key === 'mcp:codex:b').status, 'blocked');
+
+  const oldBaseline = { 'mcp:codex:b': { source: 'old-s', target: 'old-t' } };
+  const nextBaseline = sync.nextConfigSyncBaseline(
+    oldBaseline,
+    [{ ...entryB, status: 'update' }],
+    [{ key: 'mcp:codex:b', ok: true }],
+    merged,
+  );
+  assert.deepEqual(nextBaseline['mcp:codex:b'], oldBaseline['mcp:codex:b']);
+});

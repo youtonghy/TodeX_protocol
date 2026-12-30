@@ -63,7 +63,9 @@ export type ConfigSyncBlockCode =
   /** The source host's identity file is not a key the source backend lists. */
   | 'unknownIdentity'
   /** The target has no private key with the host key's fingerprint. */
-  | 'missingKey';
+  | 'missingKey'
+  /** Reading the target's existing item or catalog failed, so its state is unknown. */
+  | 'targetUnreadable';
 
 export type ConfigSyncBlock = { code: ConfigSyncBlockCode; detail?: string };
 
@@ -84,7 +86,13 @@ export type ConfigSyncItem = {
   blocked?: ConfigSyncBlock;
 };
 
-export type ConfigSyncError = { category: ConfigSyncCategory; scope: string; message: string };
+export type ConfigSyncError = {
+  category: ConfigSyncCategory;
+  scope: string;
+  message: string;
+  /** Set when a single item failed to load; omitted for whole-scope failures. */
+  itemKey?: string;
+};
 
 export type ConfigSyncSnapshot = {
   categories: ConfigSyncCategory[];
@@ -446,13 +454,18 @@ function agentPresetPayload(preset: AgentPreset): AgentPresetPayload {
 
 const CONFIG_SYNC_CONCURRENCY = 4;
 
-async function mapWithConcurrency<T, R>(
+type SettledResult<R> = { ok: true; value: R } | { ok: false; error: unknown };
+
+/** Runs `worker` over `items` with at most `concurrency` in flight, always
+ * waiting for every worker to settle and capturing errors per item so one
+ * failure never drops sibling results or overlaps with the next batch. */
+async function settleWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
+): Promise<SettledResult<R>[]> {
   if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
+  const results = new Array<SettledResult<R>>(items.length);
   const limit = Math.max(1, Math.min(concurrency, items.length));
   let cursor = 0;
   const run = async () => {
@@ -460,7 +473,11 @@ async function mapWithConcurrency<T, R>(
       const index = cursor;
       cursor += 1;
       if (index >= items.length) return;
-      results[index] = await worker(items[index], index);
+      try {
+        results[index] = { ok: true, value: await worker(items[index], index) };
+      } catch (error) {
+        results[index] = { ok: false, error };
+      }
     }
   };
   await Promise.all(Array.from({ length: limit }, run));
@@ -478,7 +495,7 @@ const collectMcp: Collector = async ({ api, workspace }, snapshot, scope) => {
         seen.add(server.name);
         return true;
       });
-      const collected = await mapWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async (server) => {
+      const settled = await settleWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async (server) => {
         const { config } = await api.getMcpServerConfig(provider, workspace, server.resourceId);
         const payload: McpPayload = { provider, name: server.name, config };
         return item(
@@ -486,7 +503,20 @@ const collectMcp: Collector = async ({ api, workspace }, snapshot, scope) => {
           mentionsHomePath(config) ? ['absolutePath'] : [],
         );
       });
-      snapshot.items.push(...collected);
+      for (let i = 0; i < settled.length; i++) {
+        const result = settled[i];
+        if (result.ok) {
+          snapshot.items.push(result.value);
+        } else if (!isNotFound(result.error)) {
+          const server = targets[i];
+          snapshot.errors.push({
+            category: 'mcp',
+            scope: `${provider}:${server.name}`,
+            itemKey: `mcp:${provider}:${server.name}`,
+            message: errorMessage(result.error),
+          });
+        }
+      }
     });
   }
 };
@@ -505,21 +535,24 @@ function sortedFiles(files: SkillBundleFile[]): SkillBundleFile[] {
 }
 
 const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => {
+  // Only keys whose bundle/content was actually read are marked seen, so a
+  // failed shared-skill read on one provider can still succeed on another.
   const seen = new Set<string>();
   for (const provider of scoped(CONFIG_SYNC_CATALOG_PROVIDERS, scope)) {
     await attempt(snapshot, 'skills', provider, async () => {
       const catalog = await api.listSkillCatalog(provider, workspace);
       if (catalog.editable === false) return;
+      const providerSeen = new Set<string>();
       const targets: Array<{ key: string; skill: typeof catalog.skills[number] }> = [];
       for (const skill of catalog.skills) {
         // Built-in skills are reinstalled by their CLI; copying them would fork its copy.
         if (skill.scope !== 'user' || skill.builtIn || !SYNCED_SKILL_SOURCES.has(skill.source)) continue;
         const key = skillKey(provider, skill);
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (seen.has(key) || providerSeen.has(key)) continue;
+        providerSeen.add(key);
         targets.push({ key, skill });
       }
-      const collected = await mapWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async ({ key, skill }) => {
+      const settled = await settleWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async ({ key, skill }) => {
         const warnings: ConfigSyncWarning[] = [];
         let files: SkillBundleFile[];
         let contentOnly = false;
@@ -541,7 +574,25 @@ const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => 
           files, payload, warnings,
         );
       });
-      snapshot.items.push(...collected);
+      for (let i = 0; i < settled.length; i++) {
+        const result = settled[i];
+        const { key, skill } = targets[i];
+        if (result.ok) {
+          seen.add(key);
+          // A shared skill recovered via a later provider clears any prior failure for that key.
+          for (let j = snapshot.errors.length - 1; j >= 0; j--) {
+            if (snapshot.errors[j].itemKey === key) snapshot.errors.splice(j, 1);
+          }
+          snapshot.items.push(result.value);
+        } else if (!isNotFound(result.error)) {
+          snapshot.errors.push({
+            category: 'skills',
+            scope: `${provider}:${skill.name}`,
+            itemKey: key,
+            message: errorMessage(result.error),
+          });
+        }
+      }
     });
   }
 };
@@ -603,8 +654,43 @@ export async function collectConfigSync(
   return snapshot;
 }
 
+/** Whether a collection error prevents knowing the true state of `entry`. */
+function errorCoversItem(error: ConfigSyncError, entry: Pick<ConfigSyncItem, 'key' | 'category' | 'kind' | 'group'>): boolean {
+  if (error.category !== entry.category) return false;
+  if (error.itemKey !== undefined) return error.itemKey === entry.key;
+  if (!error.scope) return true;
+  if (error.category === 'ssh' && error.scope === 'hosts') return true;
+  if (error.category === 'accounts' && error.scope === entry.group) return true;
+  if (error.category === 'mcp' && error.scope === entry.group) return true;
+  if (error.category === 'skills') {
+    // A failed provider catalog also leaves shared-user skills ambiguous if not loaded elsewhere.
+    return error.scope === entry.group || entry.group === 'shared';
+  }
+  if (error.category === 'settings') {
+    if (error.scope === entry.kind) return true;
+    if (entry.kind === 'instructionPreset' && error.scope === 'instructionPresets') return true;
+    if (entry.kind === 'agentPreset' && error.scope === 'agentPresets') return true;
+    if (entry.kind === 'cliInstructions' && error.scope === `${entry.group} instructions`) return true;
+    if (entry.kind === 'cliSetting' && error.scope === `${entry.group} settings`) return true;
+  }
+  return false;
+}
+
+function readErrorFor(
+  entry: Pick<ConfigSyncItem, 'key' | 'category' | 'kind' | 'group'>,
+  errors: readonly ConfigSyncError[],
+): ConfigSyncError | undefined {
+  for (let i = 0; i < errors.length; i++) {
+    if (errorCoversItem(errors[i], entry)) return errors[i];
+  }
+  return undefined;
+}
+
 /** Replaces the categories present in `updated` while preserving untouched
- * categories from `previous` (used after partial post-write refreshes). */
+ * categories from `previous` (used after partial post-write refreshes). When a
+ * refreshed category had partial read errors, unconfirmed items keep their
+ * prior snapshot entry alongside the recorded error so they are neither
+ * silently dropped nor treated as deleted. */
 export function mergeConfigSyncSnapshot(
   previous: ConfigSyncSnapshot,
   updated: ConfigSyncSnapshot,
@@ -615,16 +701,30 @@ export function mergeConfigSyncSnapshot(
   );
   const items: ConfigSyncItem[] = [];
   for (const category of categories) {
-    const source = refreshed.has(category) ? updated.items : previous.items;
-    for (const entry of source) {
-      if (entry.category === category) items.push(entry);
+    if (!refreshed.has(category)) {
+      for (const entry of previous.items) {
+        if (entry.category === category) items.push(entry);
+      }
+      continue;
+    }
+    const updatedCategoryItems = updated.items.filter((entry) => entry.category === category);
+    const updatedKeys = new Set(updatedCategoryItems.map((entry) => entry.key));
+    const categoryErrors = updated.errors.filter((error) => error.category === category);
+    for (const entry of updatedCategoryItems) items.push(entry);
+    if (categoryErrors.length > 0) {
+      for (const prevEntry of previous.items) {
+        if (prevEntry.category !== category || updatedKeys.has(prevEntry.key)) continue;
+        if (readErrorFor(prevEntry, categoryErrors)) items.push(prevEntry);
+      }
     }
   }
   const errors = [
     ...previous.errors.filter((error) => !refreshed.has(error.category)),
     ...updated.errors,
   ];
-  const sshKeys = refreshed.has('ssh') ? updated.sshKeys : previous.sshKeys;
+  const sshKeys = refreshed.has('ssh')
+    ? (updated.errors.some((error) => error.category === 'ssh') && updated.sshKeys === undefined ? previous.sshKeys : updated.sshKeys)
+    : previous.sshKeys;
   return {
     categories,
     items,
@@ -667,8 +767,18 @@ export function isConfigSyncSelectable(status: ConfigSyncStatus): boolean {
   return status !== 'same' && status !== 'blocked';
 }
 
-function targetBlock(source: ConfigSyncItem, target: ConfigSyncSnapshot): ConfigSyncBlock | undefined {
+function targetBlock(
+  source: ConfigSyncItem,
+  target: ConfigSyncSnapshot,
+): ConfigSyncBlock | undefined {
   if (source.blocked) return source.blocked;
+  // A target read error means we do not know whether the item exists or what
+  // it currently holds: block it instead of misclassifying it as `new` or
+  // acting on a stale cached snapshot.
+  const targetErr = readErrorFor(source, target.errors);
+  if (targetErr) {
+    return { code: 'targetUnreadable', detail: targetErr.message };
+  }
   if (source.kind === 'sshHost') {
     const { fingerprint } = source.payload as SshHostPayload;
     if (fingerprint && !target.sshKeys?.some(key => key.fingerprint === fingerprint && key.privateKeyPath)) {
@@ -704,8 +814,8 @@ export function planConfigSync(
 ): ConfigSyncEntry[] {
   const targetHashes = new Map(target.items.map(entry => [entry.key, entry.hash]));
   return source.items.map((sourceItem) => {
-    const blocked = targetBlock(sourceItem, target);
     const targetHash = targetHashes.get(sourceItem.key);
+    const blocked = targetBlock(sourceItem, target);
     const status = blocked ? 'blocked' : statusOf(sourceItem, targetHash, baseline[sourceItem.key]);
     return {
       key: sourceItem.key,
@@ -1015,6 +1125,8 @@ export function nextConfigSyncBaseline(
   const targetHashes = new Map(targetAfter.items.map(entry => [entry.key, entry.hash]));
   for (const entry of entries) {
     if (entry.status !== 'same' && !written.has(entry.key)) continue;
+    // Never advance the baseline for an item whose post-write read failed.
+    if (readErrorFor(entry, targetAfter.errors)) continue;
     const targetHash = targetHashes.get(entry.key);
     if (targetHash === undefined) continue;
     next[entry.key] = { source: entry.source.hash, target: targetHash };

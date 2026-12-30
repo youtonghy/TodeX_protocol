@@ -81,3 +81,56 @@ test('a position learned from another device cancels a pending send', () => {
   clock.advance(1000);
   assert.deepEqual(sent, [['c1', 1]]);
 });
+
+test('CONV-01: failed read send clears in-flight state so same sequence retries on next mark, while in-flight deduplicates and out-of-order responses never regress', async () => {
+  const clock = fakeClock();
+  const sent = [];
+  const errors = [];
+  let failNext = true;
+  const resolvers = [];
+  const reporter = new ReadReporter({
+    send: (id, sequence) => {
+      sent.push([id, sequence]);
+      if (failNext) {
+        failNext = false;
+        return Promise.reject(new Error('network blip'));
+      }
+      return new Promise((resolve) => {
+        resolvers.push(() => resolve({ conversationId: id, readSequence: sequence }));
+      });
+    },
+    onError: (err) => errors.push(err),
+    intervalMs: 1000,
+    ...clock,
+  });
+
+  // First send rejects: same sequence 10 must be retried on refocus/mark.
+  reporter.mark('c1', 10);
+  assert.deepEqual(sent, [['c1', 10]]);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(errors.length, 1);
+
+  // Refocus / mark with same sequence 10 schedules retry after interval.
+  reporter.mark('c1', 10);
+  clock.advance(1000);
+  assert.deepEqual(sent, [['c1', 10], ['c1', 10]]);
+
+  // While sequence 10 is in flight, marking 10 again must not send a duplicate.
+  clock.advance(2000);
+  reporter.mark('c1', 10);
+  assert.equal(sent.length, 2);
+
+  // Marking a higher sequence 15 sends after interval even while 10 is in flight.
+  reporter.mark('c1', 15);
+  assert.equal(sent.length, 3);
+
+  // Newer response (15) resolves BEFORE older response (10): known stays 15.
+  resolvers[1]();
+  await Promise.resolve();
+  resolvers[0]();
+  await Promise.resolve();
+  clock.advance(2000);
+  reporter.mark('c1', 15);
+  assert.equal(sent.length, 3);
+});

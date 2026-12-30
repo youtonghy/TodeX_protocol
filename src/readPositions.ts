@@ -65,6 +65,7 @@ export type ReadReporterOptions = {
 export class ReadReporter {
   private readonly known = new Map<string, number>();
   private readonly pending = new Map<string, number>();
+  private readonly inFlight = new Map<string, number>();
   private readonly sentAt = new Map<string, number>();
   private readonly timers = new Map<string, unknown>();
   private readonly intervalMs: number;
@@ -92,6 +93,7 @@ export class ReadReporter {
     if (!isSequence(sequence)) return;
     if ((this.known.get(conversationId) ?? -1) >= sequence) return;
     if ((this.pending.get(conversationId) ?? -1) >= sequence) return;
+    if ((this.inFlight.get(conversationId) ?? -1) >= sequence) return;
     this.pending.set(conversationId, sequence);
     if (this.timers.has(conversationId)) return;
     const wait = (this.sentAt.get(conversationId) ?? -Infinity) + this.intervalMs - this.now();
@@ -103,6 +105,7 @@ export class ReadReporter {
   dispose(): void {
     for (const id of [...this.timers.keys()]) this.cancel(id);
     this.pending.clear();
+    this.inFlight.clear();
   }
 
   private cancel(conversationId: string): void {
@@ -117,13 +120,19 @@ export class ReadReporter {
     const sequence = this.pending.get(conversationId);
     this.pending.delete(conversationId);
     if (sequence === undefined || (this.known.get(conversationId) ?? -1) >= sequence) return;
+    if ((this.inFlight.get(conversationId) ?? -1) >= sequence) return;
     this.sentAt.set(conversationId, this.now());
+    this.inFlight.set(conversationId, sequence);
     this.options.send(conversationId, sequence).then(
       (result) => {
+        if (this.inFlight.get(conversationId) === sequence) this.inFlight.delete(conversationId);
         const position = parseConversationReadPosition(result);
         this.learn(conversationId, position?.readSequence ?? sequence);
       },
-      (error: unknown) => this.options.onError?.(error),
+      (error: unknown) => {
+        if (this.inFlight.get(conversationId) === sequence) this.inFlight.delete(conversationId);
+        this.options.onError?.(error);
+      },
     );
   }
 }

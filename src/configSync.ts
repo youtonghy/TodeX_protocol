@@ -456,9 +456,29 @@ const CONFIG_SYNC_CONCURRENCY = 4;
 
 type SettledResult<R> = { ok: true; value: R } | { ok: false; error: unknown };
 
-/** Runs `worker` over `items` with at most `concurrency` in flight, always
- * waiting for every worker to settle and capturing errors per item so one
- * failure never drops sibling results or overlaps with the next batch. */
+/** Shared lightweight semaphore capping concurrent MCP/skill detail fetches
+ * across parallel `collectConfigSync` calls (e.g. source + target). */
+let detailInFlight = 0;
+const detailWaiters: Array<() => void> = [];
+
+async function withDetailSlot<R>(task: () => Promise<R>): Promise<R> {
+  if (detailInFlight >= CONFIG_SYNC_CONCURRENCY) {
+    await new Promise<void>((resolve) => detailWaiters.push(resolve));
+  }
+  detailInFlight += 1;
+  try {
+    return await task();
+  } finally {
+    detailInFlight -= 1;
+    const next = detailWaiters.shift();
+    if (next) next();
+  }
+}
+
+/** Runs `worker` over `items` with at most `concurrency` in flight (and bounded
+ * globally by `withDetailSlot`), always waiting for every worker to settle and
+ * capturing errors per item so one failure never drops sibling results or
+ * overlaps with the next batch. */
 async function settleWithConcurrency<T, R>(
   items: readonly T[],
   concurrency: number,
@@ -474,7 +494,7 @@ async function settleWithConcurrency<T, R>(
       cursor += 1;
       if (index >= items.length) return;
       try {
-        results[index] = { ok: true, value: await worker(items[index], index) };
+        results[index] = { ok: true, value: await withDetailSlot(() => worker(items[index], index)) };
       } catch (error) {
         results[index] = { ok: false, error };
       }
@@ -507,7 +527,10 @@ const collectMcp: Collector = async ({ api, workspace }, snapshot, scope) => {
         const result = settled[i];
         if (result.ok) {
           snapshot.items.push(result.value);
-        } else if (!isNotFound(result.error)) {
+        } else {
+          // The catalog already listed this server; any detail read failure
+          // (including 404/405) makes the target item unreadable rather than
+          // absent, so planning must never classify it as a writable `new` item.
           const server = targets[i];
           snapshot.errors.push({
             category: 'mcp',
@@ -584,7 +607,10 @@ const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => 
             if (snapshot.errors[j].itemKey === key) snapshot.errors.splice(j, 1);
           }
           snapshot.items.push(result.value);
-        } else if (!isNotFound(result.error)) {
+        } else {
+          // The catalog already listed this skill (and bundle 404 already fell
+          // back to `getSkillResource`); any final detail failure, including
+          // 404/405, marks the item unreadable so planning will not overwrite it.
           snapshot.errors.push({
             category: 'skills',
             scope: `${provider}:${skill.name}`,

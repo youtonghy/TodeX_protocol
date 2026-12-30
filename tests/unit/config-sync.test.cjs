@@ -758,3 +758,90 @@ test('SYNC-04: item read failure preserves sibling items, keeps concurrency <= 4
   );
   assert.deepEqual(nextBaseline['mcp:codex:b'], oldBaseline['mcp:codex:b']);
 });
+
+test('SYNC-04: catalog-listed target items whose detail returns 404/405 stay blocked (never new) and parallel source+target detail fetches stay <= 4', async () => {
+  const methodNotAllowed = () => Object.assign(new Error('HTTP 405'), { status: 405 });
+  const skillFile = [{ path: 'SKILL.md', contentBase64: b64('# s'), executable: false }];
+  const source = fakeBackend({
+    mcp: {
+      codex: {
+        ghost404: { command: 'ghost-404' },
+        ghost405: { command: 'ghost-405' },
+        ok1: { command: 'ok1' },
+        ok2: { command: 'ok2' },
+        ok3: { command: 'ok3' },
+      },
+    },
+    skills: {
+      'provider-user:s404': { provider: 'codex', name: 's404', source: 'provider-user', files: skillFile },
+      'provider-user:s405': { provider: 'codex', name: 's405', source: 'provider-user', files: skillFile },
+    },
+  });
+  const target = fakeBackend({
+    mcp: {
+      codex: {
+        ghost404: { command: 'existing-404' },
+        ghost405: { command: 'existing-405' },
+        ok1: { command: 'ok1' },
+        ok2: { command: 'ok2' },
+        ok3: { command: 'ok3' },
+      },
+    },
+    skills: {
+      'provider-user:s404': { provider: 'codex', name: 's404', source: 'provider-user', files: skillFile },
+      'provider-user:s405': { provider: 'codex', name: 's405', source: 'provider-user', files: skillFile },
+    },
+  });
+
+  let activeDetails = 0;
+  let peakDetails = 0;
+  const wrapConcurrency = (fn) => async (...args) => {
+    activeDetails += 1;
+    peakDetails = Math.max(peakDetails, activeDetails);
+    await new Promise((r) => setTimeout(r, 10));
+    try {
+      return await fn(...args);
+    } finally {
+      activeDetails -= 1;
+    }
+  };
+  source.api.getMcpServerConfig = wrapConcurrency(source.api.getMcpServerConfig);
+  source.api.getSkillBundle = wrapConcurrency(source.api.getSkillBundle);
+  const origTargetMcp = target.api.getMcpServerConfig;
+  target.api.getMcpServerConfig = wrapConcurrency(async (provider, ws, resourceId) => {
+    if (resourceId.endsWith('-ghost404')) throw notFound();
+    if (resourceId.endsWith('-ghost405')) throw methodNotAllowed();
+    return origTargetMcp(provider, ws, resourceId);
+  });
+  const origTargetBundle = target.api.getSkillBundle;
+  target.api.getSkillBundle = wrapConcurrency(async (provider, ws, resourceId) => {
+    if (resourceId.includes('s404')) throw notFound();
+    if (resourceId.includes('s405')) throw methodNotAllowed();
+    return origTargetBundle(provider, ws, resourceId);
+  });
+  const origTargetResource = target.api.getSkillResource;
+  target.api.getSkillResource = async (provider, ws, resourceId) => {
+    if (resourceId.includes('s404')) throw notFound();
+    return origTargetResource(provider, ws, resourceId);
+  };
+
+  const [sourceSnap, targetSnap] = await Promise.all([
+    sync.collectConfigSync(source, ['mcp', 'skills']),
+    sync.collectConfigSync(target, ['mcp', 'skills']),
+  ]);
+
+  assert.ok(peakDetails <= 4, `expected combined source+target detail concurrency <= 4, got ${peakDetails}`);
+  const errorKeys = new Set(targetSnap.errors.map(e => e.itemKey));
+  assert.ok(errorKeys.has('mcp:codex:ghost404'));
+  assert.ok(errorKeys.has('mcp:codex:ghost405'));
+  assert.ok(errorKeys.has('skills:codex:s404'));
+  assert.ok(errorKeys.has('skills:codex:s405'));
+
+  const plan = sync.planConfigSync(sourceSnap, targetSnap, {});
+  for (const key of ['mcp:codex:ghost404', 'mcp:codex:ghost405', 'skills:codex:s404', 'skills:codex:s405']) {
+    const entry = plan.find(e => e.key === key);
+    assert.equal(entry?.status, 'blocked', `${key} must be blocked, not new`);
+    assert.equal(entry?.blocked?.code, 'targetUnreadable', `${key} must report targetUnreadable`);
+    assert.equal(entry?.selected, false, `${key} must not be selected by default`);
+  }
+});

@@ -444,22 +444,49 @@ function agentPresetPayload(preset: AgentPreset): AgentPresetPayload {
   };
 }
 
+const CONFIG_SYNC_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let cursor = 0;
+  const run = async () => {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, run));
+  return results;
+}
+
 const collectMcp: Collector = async ({ api, workspace }, snapshot, scope) => {
   for (const provider of scoped(CONFIG_SYNC_CATALOG_PROVIDERS, scope)) {
     await attempt(snapshot, 'mcp', provider, async () => {
       const catalog = await api.listMcpCatalog(provider, workspace);
       if (catalog.editable === false) return;
       const seen = new Set<string>();
-      for (const server of catalog.servers) {
-        if (server.scope !== 'user' || seen.has(server.name)) continue;
+      const targets = catalog.servers.filter((server) => {
+        if (server.scope !== 'user' || seen.has(server.name)) return false;
         seen.add(server.name);
+        return true;
+      });
+      const collected = await mapWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async (server) => {
         const { config } = await api.getMcpServerConfig(provider, workspace, server.resourceId);
         const payload: McpPayload = { provider, name: server.name, config };
-        snapshot.items.push(item(
+        return item(
           'mcp', 'mcpServer', `mcp:${provider}:${server.name}`, provider, server.name, config, payload,
           mentionsHomePath(config) ? ['absolutePath'] : [],
-        ));
-      }
+        );
+      });
+      snapshot.items.push(...collected);
     });
   }
 };
@@ -483,12 +510,16 @@ const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => 
     await attempt(snapshot, 'skills', provider, async () => {
       const catalog = await api.listSkillCatalog(provider, workspace);
       if (catalog.editable === false) return;
+      const targets: Array<{ key: string; skill: typeof catalog.skills[number] }> = [];
       for (const skill of catalog.skills) {
         // Built-in skills are reinstalled by their CLI; copying them would fork its copy.
         if (skill.scope !== 'user' || skill.builtIn || !SYNCED_SKILL_SOURCES.has(skill.source)) continue;
         const key = skillKey(provider, skill);
         if (seen.has(key)) continue;
         seen.add(key);
+        targets.push({ key, skill });
+      }
+      const collected = await mapWithConcurrency(targets, CONFIG_SYNC_CONCURRENCY, async ({ key, skill }) => {
         const warnings: ConfigSyncWarning[] = [];
         let files: SkillBundleFile[];
         let contentOnly = false;
@@ -505,11 +536,12 @@ const collectSkills: Collector = async ({ api, workspace }, snapshot, scope) => 
         }
         files = sortedFiles(files);
         const payload: SkillPayload = { provider, source: skill.source, name: skill.name, files, contentOnly };
-        snapshot.items.push(item(
+        return item(
           'skills', 'skill', key, skill.source === 'shared-user' ? 'shared' : provider, skill.name,
           files, payload, warnings,
-        ));
-      }
+        );
+      });
+      snapshot.items.push(...collected);
     });
   }
 };
@@ -569,6 +601,36 @@ export async function collectConfigSync(
     if (categories.includes(category)) await COLLECTORS[category](backend, snapshot, scope);
   }
   return snapshot;
+}
+
+/** Replaces the categories present in `updated` while preserving untouched
+ * categories from `previous` (used after partial post-write refreshes). */
+export function mergeConfigSyncSnapshot(
+  previous: ConfigSyncSnapshot,
+  updated: ConfigSyncSnapshot,
+): ConfigSyncSnapshot {
+  const refreshed = new Set<ConfigSyncCategory>(updated.categories);
+  const categories = CONFIG_SYNC_CATEGORIES.filter(
+    (category) => previous.categories.includes(category) || refreshed.has(category),
+  );
+  const items: ConfigSyncItem[] = [];
+  for (const category of categories) {
+    const source = refreshed.has(category) ? updated.items : previous.items;
+    for (const entry of source) {
+      if (entry.category === category) items.push(entry);
+    }
+  }
+  const errors = [
+    ...previous.errors.filter((error) => !refreshed.has(error.category)),
+    ...updated.errors,
+  ];
+  const sshKeys = refreshed.has('ssh') ? updated.sshKeys : previous.sshKeys;
+  return {
+    categories,
+    items,
+    errors,
+    ...(sshKeys !== undefined ? { sshKeys } : {}),
+  };
 }
 
 // --- Plan ---------------------------------------------------------------------

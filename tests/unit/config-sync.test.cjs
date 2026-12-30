@@ -582,3 +582,65 @@ test('syncing accounts activates the source active provider on a fresh target, w
   assert.ok(second.results.every(r => r.ok));
   assert.deepEqual(configuredTarget.state.calls.filter(([fn]) => fn === 'activateAgentProvider'), []);
 });
+
+test('SYNC-04: collectConfigSync fetches MCP and skills with bounded concurrency and mergeConfigSyncSnapshot preserves untouched categories', async () => {
+  let activeMcp = 0;
+  let peakMcp = 0;
+  let activeSkills = 0;
+  let peakSkills = 0;
+  const backend = fakeBackend({
+    mcp: {
+      codex: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [
+        `srv-${i}`,
+        { command: `cmd-${i}` },
+      ])),
+    },
+    skills: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [
+      `${i < 2 ? 'shared-user' : 'provider-user'}:skill-${i}`,
+      {
+        provider: 'codex',
+        name: `skill-${i}`,
+        source: i < 2 ? 'shared-user' : 'provider-user',
+        files: [{ path: 'SKILL.md', contentBase64: b64(`# skill ${i}`), executable: false }],
+      },
+    ])),
+  });
+  const origGetMcp = backend.api.getMcpServerConfig;
+  backend.api.getMcpServerConfig = async (...args) => {
+    activeMcp += 1;
+    peakMcp = Math.max(peakMcp, activeMcp);
+    await new Promise((r) => setTimeout(r, 10));
+    try {
+      return await origGetMcp(...args);
+    } finally {
+      activeMcp -= 1;
+    }
+  };
+  const origGetBundle = backend.api.getSkillBundle;
+  backend.api.getSkillBundle = async (...args) => {
+    activeSkills += 1;
+    peakSkills = Math.max(peakSkills, activeSkills);
+    await new Promise((r) => setTimeout(r, 10));
+    try {
+      return await origGetBundle(...args);
+    } finally {
+      activeSkills -= 1;
+    }
+  };
+
+  const full = await sync.collectConfigSync(backend, sync.CONFIG_SYNC_CATEGORIES);
+  assert.ok(peakMcp > 1 && peakMcp <= 4, `expected bounded MCP concurrency (2..4), got ${peakMcp}`);
+  assert.ok(peakSkills > 1 && peakSkills <= 4, `expected bounded skill concurrency (2..4), got ${peakSkills}`);
+  // Shared skill-0 was deduplicated across codex and claude-code.
+  const skillKeys = full.items.filter(i => i.category === 'skills').map(i => i.key);
+  assert.equal(skillKeys.filter(k => k === 'skills:shared:skill-0').length, 1);
+
+  // Partial refresh of settings merges cleanly while preserving skills & MCP untouched.
+  backend.state.sshSettings = { ...backend.state.sshSettings, serverAliveInterval: 45 };
+  const partial = await sync.collectConfigSync(backend, ['settings']);
+  const merged = sync.mergeConfigSyncSnapshot(full, partial);
+  assert.equal(merged.items.filter(i => i.category === 'skills').length, full.items.filter(i => i.category === 'skills').length);
+  assert.equal(merged.items.filter(i => i.category === 'mcp').length, full.items.filter(i => i.category === 'mcp').length);
+  const sshItem = merged.items.find(i => i.key === 'settings:sshSettings');
+  assert.equal(sshItem.payload.value.serverAliveInterval, 45);
+});

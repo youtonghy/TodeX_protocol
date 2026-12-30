@@ -1,6 +1,10 @@
 import { groupWorkspaceEntries, suggestWorkspaceGroupName, type WorkspaceRecord } from './todex';
 
 export const WORKSPACE_TREE_NAME_MAX = 64;
+export const WORKSPACE_TREE_ID_MAX = 128;
+export const WORKSPACE_TREE_MAX_BIG_WORKSPACES = 64;
+export const WORKSPACE_TREE_MAX_NODES = 2048;
+export const WORKSPACE_TREE_MAX_DEPTH = 16;
 export const DEFAULT_BIG_WORKSPACE_ID = 'bigws_default';
 
 export type WorkspaceTreeNode = {
@@ -17,6 +21,11 @@ export type BigWorkspace = {
   name: string;
   color?: string;
   items: WorkspaceTreeNode[];
+};
+
+export type WorkspaceTreeSnapshot = {
+  bigWorkspaces: BigWorkspace[];
+  updatedAt: number;
 };
 
 export type WorkspaceTreeDropTarget =
@@ -210,24 +219,35 @@ function replaceTreeNode(
   return out;
 }
 
+function normalizeTreeId(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  if (!clean || Array.from(clean).length > WORKSPACE_TREE_ID_MAX) return '';
+  return clean;
+}
+
 /** Parses untrusted JSON into valid `BigWorkspace[]` (or null when invalid/empty). */
 export function normalizeBigWorkspaces(raw: unknown): BigWorkspace[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const seenBigIds = new Set<string>();
   const seenNodeIds = new Set<string>();
-  const parseNode = (value: unknown): WorkspaceTreeNode | null => {
+  let nodeCount = 0;
+  const parseNode = (value: unknown, depth: number): WorkspaceTreeNode | null => {
+    if (depth > WORKSPACE_TREE_MAX_DEPTH || nodeCount >= WORKSPACE_TREE_MAX_NODES) return null;
     if (!value || typeof value !== 'object') return null;
     const rec = value as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const id = normalizeTreeId(rec.id);
     const kind = rec.kind === 'folder' ? 'folder' : rec.kind === 'workspace' ? 'workspace' : null;
     if (!id || !kind || seenNodeIds.has(id)) return null;
-    const workspaceId = typeof rec.workspaceId === 'string' && rec.workspaceId.trim() ? rec.workspaceId.trim() : undefined;
+    const workspaceId = normalizeTreeId(rec.workspaceId) || undefined;
     if (kind === 'workspace' && !workspaceId) return null;
     seenNodeIds.add(id);
+    nodeCount += 1;
     const name = typeof rec.name === 'string' ? normalizeWorkspaceTreeName(rec.name) : '';
     if (kind === 'folder') {
       const children = Array.isArray(rec.children)
-        ? rec.children.map(parseNode).filter((child): child is WorkspaceTreeNode => child !== null)
+        ? rec.children.map((child) => parseNode(child, depth + 1)).filter((child): child is WorkspaceTreeNode => child !== null)
         : [];
       return { id, kind: 'folder', name, ...(workspaceId ? { workspaceId } : {}), children };
     }
@@ -235,19 +255,103 @@ export function normalizeBigWorkspaces(raw: unknown): BigWorkspace[] | null {
   };
   const result: BigWorkspace[] = [];
   for (const item of raw) {
+    if (result.length >= WORKSPACE_TREE_MAX_BIG_WORKSPACES) break;
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const id = normalizeTreeId(rec.id);
     if (!id || seenBigIds.has(id)) continue;
     seenBigIds.add(id);
     const name = typeof rec.name === 'string' ? normalizeWorkspaceTreeName(rec.name) : '';
     const color = typeof rec.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(rec.color.trim()) ? rec.color.trim() : undefined;
     const items = Array.isArray(rec.items)
-      ? rec.items.map(parseNode).filter((node): node is WorkspaceTreeNode => node !== null)
+      ? rec.items.map((node) => parseNode(node, 1)).filter((node): node is WorkspaceTreeNode => node !== null)
       : [];
     result.push({ id, name: name || 'Workspaces', ...(color ? { color } : {}), items });
   }
   return result.length > 0 ? result : null;
+}
+
+/** Parses untrusted JSON into a valid `WorkspaceTreeSnapshot` (or null when invalid). */
+export function normalizeWorkspaceTreeSnapshot(raw: unknown): WorkspaceTreeSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const bigWorkspaces = normalizeBigWorkspaces(rec.bigWorkspaces);
+  if (!bigWorkspaces) return null;
+  const updatedAt = typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) && rec.updatedAt >= 0
+    ? Math.trunc(rec.updatedAt)
+    : 0;
+  return { bigWorkspaces, updatedAt };
+}
+
+/** Reads `workspaceTree` from a `/v2/workspaces` response body while distinguishing
+ * an older backend (property absent) from a newer backend with no saved tree (`null`). */
+export function parseWorkspaceTreeResponse(body: unknown): { supported: boolean; tree: WorkspaceTreeSnapshot | null } {
+  if (!body || typeof body !== 'object') return { supported: false, tree: null };
+  if (!Object.prototype.hasOwnProperty.call(body, 'workspaceTree')) {
+    return { supported: false, tree: null };
+  }
+  const value = (body as Record<string, unknown>).workspaceTree;
+  if (value === null || value === undefined) return { supported: true, tree: null };
+  return { supported: true, tree: normalizeWorkspaceTreeSnapshot(value) };
+}
+
+export function workspaceTreeEquals(
+  left: readonly BigWorkspace[] | null,
+  right: readonly BigWorkspace[] | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Removes explicitly deleted `workspaceId`s from a persisted `BigWorkspace[]` tree.
+ * Workspace-backed folders that still hold children become virtual folders so children survive. */
+export function removeWorkspaceIdsFromBigWorkspaces(
+  bigWorkspaces: readonly BigWorkspace[],
+  workspaceIds: Iterable<string>,
+): { next: BigWorkspace[]; changed: boolean } {
+  const drop = new Set<string>();
+  for (const id of workspaceIds) {
+    const clean = id.trim();
+    if (clean) drop.add(clean);
+  }
+  if (drop.size === 0) return { next: [...bigWorkspaces], changed: false };
+  let changed = false;
+  const walk = (nodes: readonly WorkspaceTreeNode[]): WorkspaceTreeNode[] => {
+    const out: WorkspaceTreeNode[] = [];
+    for (const node of nodes) {
+      if (node.kind === 'workspace') {
+        if (node.workspaceId && drop.has(node.workspaceId)) {
+          changed = true;
+          continue;
+        }
+        out.push(node);
+        continue;
+      }
+      const children = walk(node.children ?? []);
+      if (node.workspaceId && drop.has(node.workspaceId)) {
+        changed = true;
+        if (children.length > 0) {
+          out.push({ id: node.id, kind: 'folder', name: node.name || 'Folder', children });
+        }
+        continue;
+      }
+      if (children.length !== (node.children ?? []).length || children.some((child, i) => child !== (node.children ?? [])[i])) {
+        out.push({ ...node, children });
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  };
+  const next = bigWorkspaces.map((bw) => {
+    const items = walk(bw.items);
+    if (items.length !== bw.items.length || items.some((node, i) => node !== bw.items[i])) {
+      return { ...bw, items };
+    }
+    return bw;
+  });
+  return { next: changed ? next : [...bigWorkspaces], changed };
 }
 
 /** Reconciles stored BigWorkspaces against live `WorkspaceRecord[]`:

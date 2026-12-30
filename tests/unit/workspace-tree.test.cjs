@@ -118,3 +118,65 @@ test('merge two workspaces into folder and reconcile preserves structure on work
   assert.equal(wt.findWorkspaceTreeNode(reconciled, 'wn_a').node.name, 'TJXY_mobile');
   assert.deepEqual(wt.collectWorkspaceIds(reconciled[0].items), ['a', 'c']);
 });
+
+test('parseWorkspaceTreeResponse distinguishes unsupported backends from empty trees', () => {
+  assert.deepEqual(wt.parseWorkspaceTreeResponse({ workspaces: [] }), { supported: false, tree: null });
+  assert.deepEqual(wt.parseWorkspaceTreeResponse({ workspaces: [], workspaceTree: null }), { supported: true, tree: null });
+  const sample = {
+    bigWorkspaces: wt.migrateLegacyWorkspacesToBigWorkspaces([ws('a', 'app')], 'Workspaces'),
+    updatedAt: 12345,
+  };
+  assert.deepEqual(wt.parseWorkspaceTreeResponse({ workspaces: [], workspaceTree: sample }), {
+    supported: true,
+    tree: sample,
+  });
+  assert.deepEqual(wt.parseWorkspaceTreeResponse({ workspaces: [], workspaceTree: { bigWorkspaces: [] } }), {
+    supported: true,
+    tree: null,
+  });
+});
+
+test('normalizeBigWorkspaces enforces id, node, big-workspace and depth limits', () => {
+  let deep = { id: 'leaf', kind: 'workspace', name: 'leaf', workspaceId: 'ws_leaf' };
+  for (let i = 0; i <= wt.WORKSPACE_TREE_MAX_DEPTH + 3; i += 1) {
+    deep = { id: `f_${i}`, kind: 'folder', name: `F${i}`, children: [deep] };
+  }
+  const normalized = wt.normalizeBigWorkspaces([{ id: 'big_1', name: 'Root', items: [deep] }]);
+  assert.ok(normalized);
+  const depthOf = (nodes, d = 1) => nodes.reduce((max, n) => Math.max(max, d, n.children ? depthOf(n.children, d + 1) : d), 0);
+  assert.equal(depthOf(normalized[0].items), wt.WORKSPACE_TREE_MAX_DEPTH);
+
+  const tooLongId = 'x'.repeat(wt.WORKSPACE_TREE_ID_MAX + 1);
+  assert.equal(wt.normalizeBigWorkspaces([{ id: tooLongId, name: 'Bad', items: [] }]), null);
+
+  const manyBig = Array.from({ length: wt.WORKSPACE_TREE_MAX_BIG_WORKSPACES + 10 }, (_, i) => ({
+    id: `big_${i}`,
+    name: `B${i}`,
+    items: [],
+  }));
+  assert.equal(wt.normalizeBigWorkspaces(manyBig).length, wt.WORKSPACE_TREE_MAX_BIG_WORKSPACES);
+});
+
+test('removeWorkspaceIdsFromBigWorkspaces drops nodes and turns occupied workspace folders into virtual folders', () => {
+  let bws = wt.migrateLegacyWorkspacesToBigWorkspaces([ws('a', 'Parent'), ws('b', 'Child'), ws('c', 'Other')], '工作区');
+  bws = wt.toggleWorkspaceNodeAsFolder(bws, 'wn_a');
+  bws = wt.moveWorkspaceTreeNode(
+    bws, 'wn_b',
+    { kind: 'node', bigWorkspaceId: wt.DEFAULT_BIG_WORKSPACE_ID, nodeId: 'wn_a', position: 'into' },
+    { id: 'f_unused', fallbackName: 'Folder' },
+  );
+
+  // Removing Parent demotes it to virtual folder keeping Child; Other stays untouched
+  const res1 = wt.removeWorkspaceIdsFromBigWorkspaces(bws, ['a']);
+  assert.equal(res1.changed, true);
+  assert.deepEqual(summarize(res1.next), ['工作区:{Parent[b],c}']);
+
+  // Removing an unknown workspace id leaves tree unchanged
+  const res2 = wt.removeWorkspaceIdsFromBigWorkspaces(res1.next, ['nonexistent']);
+  assert.equal(res2.changed, false);
+
+  // Removing Child and Other keeps empty virtual folder
+  const res3 = wt.removeWorkspaceIdsFromBigWorkspaces(res1.next, ['b', 'c']);
+  assert.equal(res3.changed, true);
+  assert.deepEqual(summarize(res3.next), ['工作区:{Parent[]}']);
+});

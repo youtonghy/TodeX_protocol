@@ -14,6 +14,7 @@ import type {
   RemoteConnection,
   RemoteEntriesResponse,
   RemoteFile,
+  SshCapabilities,
   SshConnectionSettings,
   SshForgetHostKeyResult,
   SshForward,
@@ -2606,6 +2607,11 @@ export class V2ApiClient {
       method: 'POST',
       ...(password ? { body: JSON.stringify({ password }) } : {}),
     });
+  }
+
+  /** OpenSSH post-quantum capabilities probed from the backend host's `ssh` binary. Older backends answer 404. */
+  async getSshCapabilities(): Promise<SshCapabilities> {
+    return this.request('/v2/ssh/capabilities');
   }
 
   async getSshSettings(): Promise<SshConnectionSettings> {

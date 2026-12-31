@@ -53,16 +53,39 @@ test('SSH host routes use the contract paths, methods and bodies', async () => {
   assert.deepEqual(calls[5].body, { enabled: true });
 });
 
-test('SSH connection settings round-trip through /v2/ssh/settings', async () => {
-  const settings = { serverAliveEnabled: true, serverAliveInterval: 15, serverAliveCountMax: 3 };
-  const { api, calls } = recordingClient([{ status: 200, body: settings }, { status: 200, body: settings }]);
+test('SSH capabilities and connection settings round-trip through /v2/ssh/*', async () => {
+  const capabilities = {
+    openSshVersion: 'OpenSSH_10.6p1',
+    postQuantumKexAlgorithms: ['mlkem768x25519-sha256', 'sntrup761x25519-sha512'],
+    postQuantumKexSupported: true,
+    supportedKeyAlgorithms: ['ed25519', 'rsa', 'ecdsa', 'mldsa44-ed25519'],
+    postQuantumKeySupported: true,
+  };
+  const settings = { serverAliveEnabled: true, serverAliveInterval: 15, serverAliveCountMax: 3, pqKexPolicy: 'require' };
+  const { api, calls } = recordingClient([
+    { status: 200, body: capabilities },
+    { status: 200, body: settings },
+    { status: 200, body: settings },
+  ]);
+  assert.deepEqual(await api.getSshCapabilities(), capabilities);
   assert.deepEqual(await api.getSshSettings(), settings);
   assert.deepEqual(await api.setSshSettings(settings), settings);
   assert.deepEqual(calls.map((call) => `${call.method} ${call.url.pathname}`), [
+    'GET /v2/ssh/capabilities',
     'GET /v2/ssh/settings',
     'PUT /v2/ssh/settings',
   ]);
-  assert.deepEqual(calls[1].body, settings);
+  assert.deepEqual(calls[2].body, settings);
+  assert.equal(ssh.isSshPqKexPolicy('require'), true);
+  assert.equal(ssh.isSshPqKexPolicy('inherit'), false);
+  assert.equal(ssh.isSshHostPqKexPolicy('inherit'), true);
+  assert.equal(ssh.isSshFailureKind('keyExchangeFailed'), true);
+  assert.equal(ssh.isPostQuantumKexAlgorithm('mlkem768x25519-sha256'), true);
+  assert.equal(ssh.isPostQuantumKexAlgorithm('sntrup761x25519-sha512@openssh.com'), true);
+  assert.equal(ssh.isPostQuantumKexAlgorithm('curve25519-sha256'), false);
+  assert.equal(ssh.isPostQuantumSshKeyAlgorithm('ssh-mldsa44-ed25519'), true);
+  assert.equal(ssh.isPostQuantumSshKeyAlgorithm('mldsa44-ed25519'), true);
+  assert.equal(ssh.isPostQuantumSshKeyAlgorithm('ssh-ed25519'), false);
 });
 
 test('agent output filter round-trips through /v2/ssh/agent-output-filter', async () => {

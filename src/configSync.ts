@@ -354,20 +354,22 @@ const collectAccounts: Collector = async ({ api }, snapshot, scope) => {
 };
 
 /**
- * `acceptNewHostKeys: true` is the default on backends that know it and the
- * behaviour-free absence on those that do not, so it is left out: the two
- * then compare equal, and a write never sends an older backend a field its
- * strict settings body would reject.
+ * Default-valued fields (`acceptNewHostKeys: true`, `pqKexPolicy: 'prefer'`)
+ * are the default on backends that know them and behaviour-free absences on
+ * those that do not, so they are left out: the two then compare equal, and a
+ * write never sends an older backend a field its strict settings body would
+ * reject.
  */
-function withoutDefaultHostKeyTrust<T extends { acceptNewHostKeys?: boolean }>(settings: T): T {
-  if (settings.acceptNewHostKeys !== true) return settings;
-  const { acceptNewHostKeys: _default, ...rest } = settings;
-  return rest as T;
+function withoutDefaultSshSettings<T extends { acceptNewHostKeys?: boolean; pqKexPolicy?: string }>(settings: T): T {
+  const copy = { ...settings };
+  if (copy.acceptNewHostKeys === true) delete copy.acceptNewHostKeys;
+  if (copy.pqKexPolicy === 'prefer') delete copy.pqKexPolicy;
+  return copy;
 }
 
 const collectSettings: Collector = async ({ api }, snapshot, scope) => {
   const backendWide: Array<[ConfigSyncItemKind, () => Promise<unknown>]> = scope ? [] : [
-    ['sshSettings', async () => withoutDefaultHostKeyTrust(await api.getSshSettings())],
+    ['sshSettings', async () => withoutDefaultSshSettings(await api.getSshSettings())],
     ['outputFilter', () => api.getAgentOutputFilter()],
     ['agentLocal', () => api.getAgentLocal()],
     ['historyCleanup', async () => (await api.getHistoryCleanupPolicy()).policy],

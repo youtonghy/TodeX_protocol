@@ -15,6 +15,29 @@ export type SshHostOption = { key: string; value: string };
 /** `password` hosts skip keys and ask for a password; absent means `key`. */
 export type SshAuthMethod = 'key' | 'password';
 
+/**
+ * Post-quantum key exchange policy for OpenSSH runs:
+ * - `prefer`: put supported hybrid PQ KEX algorithms first, falling back to classic.
+ * - `require`: allow only post-quantum KEX algorithms; refuse classic fallback.
+ * - `classic`: exclude post-quantum KEX algorithms and use classical KEX only.
+ */
+export const SSH_PQ_KEX_POLICIES = ['prefer', 'require', 'classic'] as const;
+
+export type SshPqKexPolicy = (typeof SSH_PQ_KEX_POLICIES)[number];
+
+export function isSshPqKexPolicy(value: unknown): value is SshPqKexPolicy {
+  return typeof value === 'string' && (SSH_PQ_KEX_POLICIES as readonly string[]).includes(value);
+}
+
+/** Per-host override for PQ KEX (`inherit` follows the backend-wide default). */
+export const SSH_HOST_PQ_KEX_POLICIES = ['inherit', ...SSH_PQ_KEX_POLICIES] as const;
+
+export type SshHostPqKexPolicy = (typeof SSH_HOST_PQ_KEX_POLICIES)[number];
+
+export function isSshHostPqKexPolicy(value: unknown): value is SshHostPqKexPolicy {
+  return typeof value === 'string' && (SSH_HOST_PQ_KEX_POLICIES as readonly string[]).includes(value);
+}
+
 /** Editable definition of a TodeX-managed host (`$DATA_DIR/ssh/hosts.conf`). */
 export type ManagedHost = {
   alias: string;
@@ -25,6 +48,8 @@ export type ManagedHost = {
   proxyJump?: string;
   options?: SshHostOption[];
   authMethod?: SshAuthMethod;
+  /** Per-host post-quantum KEX override; absent or `inherit` follows global settings. */
+  pqKexPolicy?: SshHostPqKexPolicy;
 };
 
 export type SshResolvedHost = {
@@ -90,6 +115,28 @@ export type SshConnectionSettings = {
    * changed keys are still refused. Absent from backends that predate it.
    */
   acceptNewHostKeys?: boolean;
+  /**
+   * Post-quantum key exchange policy applied by default to every ssh run.
+   * Defaults to `prefer`; absent on backends that predate it.
+   */
+  pqKexPolicy?: SshPqKexPolicy;
+};
+
+/**
+ * OpenSSH post-quantum capabilities probed from the backend host's `ssh`
+ * binary (`GET /v2/ssh/capabilities`). Absent (404) on older backends.
+ */
+export type SshCapabilities = {
+  /** Raw version string reported by `ssh -V`, when readable. */
+  openSshVersion?: string;
+  /** Supported post-quantum KEX algorithms in preference order. */
+  postQuantumKexAlgorithms: string[];
+  /** True when the host OpenSSH supports at least one post-quantum KEX algorithm. */
+  postQuantumKexSupported: boolean;
+  /** Key generation algorithms this backend can create right now. */
+  supportedKeyAlgorithms: SshKeyAlgorithm[];
+  /** True when the host OpenSSH supports `ssh-mldsa44-ed25519` hybrid keys. */
+  postQuantumKeySupported: boolean;
 };
 
 /**
@@ -234,6 +281,7 @@ export const SSH_FAILURE_KINDS = [
   'hostKeyUnverified',
   'hostKeyChanged',
   'authenticationFailed',
+  'keyExchangeFailed',
   'unreachable',
   'timedOut',
   'other',
@@ -250,6 +298,10 @@ export type SshTestResult = {
   durationMs: number;
   failure?: SshFailureKind;
   detail?: string;
+  /** Negotiated KEX algorithm when the test performed a fresh handshake. */
+  kexAlgorithm?: string;
+  /** Whether `kexAlgorithm` is a post-quantum (hybrid) key exchange. */
+  postQuantumKex?: boolean;
 };
 
 export type SshForgetHostKeyResult = {
@@ -258,9 +310,27 @@ export type SshForgetHostKeyResult = {
   targets: string[];
 };
 
-export type SshKeyAlgorithm = 'ed25519' | 'rsa' | 'ecdsa';
+export type SshKeyAlgorithm = 'ed25519' | 'rsa' | 'ecdsa' | 'mldsa44-ed25519';
 
-export const SSH_KEY_ALGORITHMS: readonly SshKeyAlgorithm[] = ['ed25519', 'rsa', 'ecdsa'];
+/** Classical algorithms supported by every backend regardless of OpenSSH version. */
+export const SSH_CLASSIC_KEY_ALGORITHMS: readonly SshKeyAlgorithm[] = ['ed25519', 'rsa', 'ecdsa'];
+
+export const SSH_KEY_ALGORITHMS: readonly SshKeyAlgorithm[] = ['ed25519', 'rsa', 'ecdsa', 'mldsa44-ed25519'];
+
+/** Whether an OpenSSH key algorithm name or generation kind is post-quantum. */
+export function isPostQuantumSshKeyAlgorithm(algorithm: string): boolean {
+  const lower = algorithm.trim().toLowerCase();
+  return lower === 'mldsa44-ed25519'
+    || lower === 'ssh-mldsa44-ed25519'
+    || lower === 'ssh-mldsa44-ed25519-cert'
+    || lower.startsWith('ssh-mldsa');
+}
+
+/** Whether an OpenSSH KEX algorithm name provides post-quantum protection. */
+export function isPostQuantumKexAlgorithm(algorithm: string): boolean {
+  const lower = algorithm.trim().toLowerCase();
+  return lower.startsWith('mlkem') || lower.startsWith('sntrup');
+}
 
 export type SshKey = {
   /** Base file name, e.g. `id_ed25519`. */
@@ -268,7 +338,7 @@ export type SshKey = {
   /** Absent when only a `.pub` file exists. */
   privateKeyPath?: string;
   publicKeyPath?: string;
-  /** `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, ... */
+  /** `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`, `ssh-mldsa44-ed25519`, ... */
   algorithm: string;
   bits?: number;
   /** `SHA256:...` */
@@ -283,7 +353,13 @@ export type SshKey = {
   usedBy: string[];
 };
 
-export type SshKeysResponse = { sshDirectory: string; agentAvailable: boolean; keys: SshKey[] };
+export type SshKeysResponse = {
+  sshDirectory: string;
+  agentAvailable: boolean;
+  keys: SshKey[];
+  /** Key algorithms the backend can generate; absent on older backends (fall back to `SSH_CLASSIC_KEY_ALGORITHMS`). */
+  supportedAlgorithms?: SshKeyAlgorithm[];
+};
 
 export type SshKeyImportInput = { name: string; privateKey: string; publicKey?: string; passphrase?: string };
 

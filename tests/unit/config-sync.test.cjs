@@ -760,7 +760,7 @@ test('SYNC-04: item read failure preserves sibling items, keeps concurrency <= 4
 });
 
 test('SYNC-04: catalog-listed target items whose detail returns 404/405 stay blocked (never new) and parallel source+target detail fetches stay <= 4', async () => {
-  const methodNotAllowed = () => Object.assign(new Error('HTTP 405'), { status: 405 });
+  const methodNotAllowed = () => ConnectionError.apiRequestFailed(405, 'METHOD_NOT_ALLOWED', 'method not allowed');
   const skillFile = [{ path: 'SKILL.md', contentBase64: b64('# s'), executable: false }];
   const source = fakeBackend({
     mcp: {
@@ -807,6 +807,7 @@ test('SYNC-04: catalog-listed target items whose detail returns 404/405 stay blo
   };
   source.api.getMcpServerConfig = wrapConcurrency(source.api.getMcpServerConfig);
   source.api.getSkillBundle = wrapConcurrency(source.api.getSkillBundle);
+  source.api.getSkillResource = wrapConcurrency(source.api.getSkillResource);
   const origTargetMcp = target.api.getMcpServerConfig;
   target.api.getMcpServerConfig = wrapConcurrency(async (provider, ws, resourceId) => {
     if (resourceId.endsWith('-ghost404')) throw notFound();
@@ -820,10 +821,11 @@ test('SYNC-04: catalog-listed target items whose detail returns 404/405 stay blo
     return origTargetBundle(provider, ws, resourceId);
   });
   const origTargetResource = target.api.getSkillResource;
-  target.api.getSkillResource = async (provider, ws, resourceId) => {
+  target.api.getSkillResource = wrapConcurrency(async (provider, ws, resourceId) => {
     if (resourceId.includes('s404')) throw notFound();
+    if (resourceId.includes('s405')) throw methodNotAllowed();
     return origTargetResource(provider, ws, resourceId);
-  };
+  });
 
   const [sourceSnap, targetSnap] = await Promise.all([
     sync.collectConfigSync(source, ['mcp', 'skills']),
@@ -844,4 +846,61 @@ test('SYNC-04: catalog-listed target items whose detail returns 404/405 stay blo
     assert.equal(entry?.blocked?.code, 'targetUnreadable', `${key} must report targetUnreadable`);
     assert.equal(entry?.selected, false, `${key} must not be selected by default`);
   }
+});
+
+test('SYNC-04: direct semaphore handoff keeps peak <= 4 even under deterministic same-microtask interleaving (A:5 + B:4)', async () => {
+  const backendA = fakeBackend({
+    mcp: {
+      codex: Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`a${i + 1}`, { command: `a${i + 1}` }])),
+    },
+  });
+  const backendB = fakeBackend({
+    mcp: {
+      codex: Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`b${i + 1}`, { command: `b${i + 1}` }])),
+    },
+  });
+
+  let active = 0;
+  let peak = 0;
+  const gates = [];
+  const origA = backendA.api.getMcpServerConfig;
+  const origB = backendB.api.getMcpServerConfig;
+  const install = (backend, orig) => {
+    backend.api.getMcpServerConfig = async (...args) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => gates.push(resolve));
+      try {
+        return await orig(...args);
+      } finally {
+        active -= 1;
+      }
+    };
+  };
+  install(backendA, origA);
+  install(backendB, origB);
+
+  const runA = sync.collectConfigSync(backendA, ['mcp']);
+  for (let i = 0; i < 20 && gates.length < 4; i += 1) await Promise.resolve();
+  assert.equal(active, 4, 'A fills all 4 detail slots while A5 waits');
+  assert.equal(gates.length, 4);
+
+  // Release A1 and A2 in the same turn while simultaneously starting B (which tries to acquire slots).
+  const runB = sync.collectConfigSync(backendB, ['mcp']);
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  gates.shift()();
+  gates.shift()();
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  assert.ok(peak <= 4, `direct slot handoff must never spike past 4; got ${peak}`);
+
+  // Drain all remaining gates in waves so every queued item completes.
+  while (gates.length > 0) {
+    const batch = gates.splice(0, gates.length);
+    for (const release of batch) release();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  }
+  const [snapA, snapB] = await Promise.all([runA, runB]);
+  assert.equal(snapA.items.length, 5);
+  assert.equal(snapB.items.length, 4);
+  assert.equal(peak, 4, `expected exact peak concurrency 4, got ${peak}`);
 });

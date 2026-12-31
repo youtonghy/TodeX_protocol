@@ -462,16 +462,17 @@ let detailInFlight = 0;
 const detailWaiters: Array<() => void> = [];
 
 async function withDetailSlot<R>(task: () => Promise<R>): Promise<R> {
-  if (detailInFlight >= CONFIG_SYNC_CONCURRENCY) {
+  if (detailInFlight < CONFIG_SYNC_CONCURRENCY) {
+    detailInFlight += 1;
+  } else {
     await new Promise<void>((resolve) => detailWaiters.push(resolve));
   }
-  detailInFlight += 1;
   try {
     return await task();
   } finally {
-    detailInFlight -= 1;
     const next = detailWaiters.shift();
     if (next) next();
+    else detailInFlight -= 1;
   }
 }
 
